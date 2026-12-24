@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for the main Just Trace window. Raw filesystem and shell access are withheld; all persistence goes through validated Rust commands.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
