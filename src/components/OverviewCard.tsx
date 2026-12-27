@@ -28,6 +28,7 @@ interface OverviewCardProps {
   onSetManualLevel: (level: AuditLevel | null) => Promise<void>;
   onSelectCell: (cell: HeatmapCell) => void;
   language: AppLanguage;
+  launchLocked?: boolean;
 }
 
 const RING_RADIUS = 16;
@@ -191,6 +192,7 @@ export function OverviewCard({
   onSetManualLevel,
   onSelectCell,
   language,
+  launchLocked = false,
 }: OverviewCardProps) {
   const copy = getCopy(language);
   const [weekStart, setWeekStart] = useState<WeekStart>(readStoredWeekStart);
@@ -217,6 +219,7 @@ export function OverviewCard({
     { value: '7d', label: copy.overview.last7d },
   ];
   const hasAuditToday = Boolean(todayRecord?.audit);
+  const manualDisabled = hasAuditToday || launchLocked;
   const manualLevel = todayRecord?.manualLevel ?? null;
   const rangeSubLabel =
     language === 'id'
@@ -328,7 +331,7 @@ export function OverviewCard({
           </span>
           <button
             type="button"
-            disabled={hasAuditToday}
+            disabled={manualDisabled}
             aria-pressed={manualLevel === null}
             onClick={() => void onSetManualLevel(null)}
             className={[
@@ -336,9 +339,15 @@ export function OverviewCard({
               manualLevel === null
                 ? 'bg-[var(--color-tile-active)] text-[var(--color-ink-primary)]'
                 : 'text-[var(--color-ink-muted)] hover:text-[var(--color-ink-secondary)]',
-              hasAuditToday ? 'opacity-50' : '',
+              manualDisabled ? 'opacity-50' : '',
             ].join(' ')}
-            title={hasAuditToday ? 'Controlled by Daily Audit' : 'Auto intensity from trace count'}
+            title={
+              launchLocked
+                ? copy.launchLock.lockedActionNotice
+                : hasAuditToday
+                  ? 'Controlled by Daily Audit'
+                  : 'Auto intensity from trace count'
+            }
           >
             {copy.drawer.auto}
           </button>
@@ -348,9 +357,10 @@ export function OverviewCard({
               <button
                 key={lvl}
                 type="button"
-                disabled={hasAuditToday}
+                disabled={manualDisabled}
                 aria-pressed={active}
                 aria-label={`Set today intensity level ${lvl}`}
+                title={launchLocked ? copy.launchLock.lockedActionNotice : undefined}
                 onClick={() => void onSetManualLevel(lvl)}
                 className={[
                   'h-5 w-5 rounded text-[11px] font-medium tabular-nums',
@@ -361,7 +371,7 @@ export function OverviewCard({
                         ? 'bg-[var(--color-heat-2)] text-[var(--color-heat-2-ink)]'
                         : 'bg-[var(--color-heat-1)] text-[var(--color-heat-1-ink)]'
                     : 'text-[var(--color-ink-muted)] hover:bg-[var(--color-tile-hover)] hover:text-[var(--color-ink-primary)]',
-                  hasAuditToday ? 'opacity-50' : '',
+                  manualDisabled ? 'opacity-50' : '',
                 ].join(' ')}
               >
                 {lvl}

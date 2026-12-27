@@ -28,6 +28,7 @@ interface DayDetailDrawerProps {
   onDeleteTrace: (date: string, traceId: string) => Promise<void>;
   onSetManualLevel: (level: AuditLevel | null) => Promise<void>;
   language: AppLanguage;
+  launchLocked?: boolean;
 }
 
 function AttachmentThumbnail({
@@ -98,8 +99,10 @@ export function DayDetailDrawer({
   onDeleteTrace,
   onSetManualLevel,
   language,
+  launchLocked = false,
 }: DayDetailDrawerProps) {
   const copy = getCopy(language);
+  const canMutate = isToday && !launchLocked;
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState('');
   const [editMood, setEditMood] = useState<Mood | undefined>(undefined);
@@ -211,7 +214,7 @@ export function DayDetailDrawer({
         <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border-subtle)] px-5 py-4">
           <div>
             <div className="flex items-center gap-2">
-              {!isToday && (
+              {!canMutate && (
                 <LockIcon size={15} className="shrink-0 text-[var(--color-ink-muted)]" />
               )}
               <h2
@@ -222,9 +225,11 @@ export function DayDetailDrawer({
               </h2>
             </div>
             <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
-              {isToday
+              {canMutate
                 ? `${copy.drawer.todayBadge} · ${formatLevelLabel(effectiveLevel, language)}`
-                : `${copy.drawer.readOnlyBadge} · ${formatLevelLabel(effectiveLevel, language)}`}
+                : launchLocked && isToday
+                  ? copy.launchLock.lockedActionNotice
+                  : `${copy.drawer.readOnlyBadge} · ${formatLevelLabel(effectiveLevel, language)}`}
             </p>
           </div>
           <button
@@ -238,7 +243,7 @@ export function DayDetailDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4">
-          {isToday && (
+          {canMutate && (
             <div className="mb-4 rounded-[10px] border border-[var(--color-border-subtle)] bg-[var(--color-tile)] p-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[var(--color-ink-secondary)]">
@@ -335,15 +340,17 @@ export function DayDetailDrawer({
           {isEmpty ? (
             <div className="rounded-[10px] border border-[var(--color-border-subtle)] bg-[var(--color-tile)] px-4 py-8 text-center">
               <p className="text-sm text-[var(--color-ink-secondary)]">
-                {isToday
-                  ? 'No traces logged today yet. Use the input bar below to leave your first trace.'
-                  : 'No trace left on this day.'}
+                {launchLocked && isToday
+                  ? copy.launchLock.lockedActionNotice
+                  : canMutate
+                    ? 'No traces logged today yet. Use the input bar below to leave your first trace.'
+                    : copy.drawer.emptyDay}
               </p>
             </div>
           ) : (
             <div className="space-y-3">
               {traces.map((trace) => {
-                const isEditing = isToday && editingId === trace.id;
+                const isEditing = canMutate && editingId === trace.id;
                 const isBusy = busyId === trace.id;
 
                 if (isEditing) {
@@ -454,7 +461,7 @@ export function DayDetailDrawer({
                         )}
                       </div>
 
-                      {isToday && (
+                      {canMutate && (
                         <div className="flex items-center gap-1">
                           <button
                             type="button"

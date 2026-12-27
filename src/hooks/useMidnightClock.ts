@@ -1,5 +1,33 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getLocalToday } from '../lib/ipc';
+import {
+  LAUNCH_UNLOCK_DATE,
+  computeLaunchCountdown,
+  isDateLaunchLocked,
+  type LaunchCountdown,
+} from '../lib/launchLock';
+
+export {
+  LAUNCH_UNLOCK_DATE,
+  computeLaunchCountdown,
+  isDateLaunchLocked,
+  type LaunchCountdown,
+};
+
+export function useLaunchCountdown(locked: boolean): LaunchCountdown {
+  const [countdown, setCountdown] = useState<LaunchCountdown>(() => computeLaunchCountdown());
+
+  useEffect(() => {
+    if (!locked) return;
+    setCountdown(computeLaunchCountdown());
+    const id = window.setInterval(() => {
+      setCountdown(computeLaunchCountdown());
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [locked]);
+
+  return countdown;
+}
 
 function msUntilNextLocalMidnight(): number {
   const now = new Date();

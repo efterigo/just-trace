@@ -11,6 +11,26 @@ use std::sync::Mutex;
 use uuid::Uuid;
 
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub const LAUNCH_UNLOCK_DATE: &str = "2026-12-26";
+
+pub fn is_launch_locked_date(local_date: &str) -> bool {
+    local_date < LAUNCH_UNLOCK_DATE
+}
+
+pub fn ensure_launch_unlocked(local_date: &str, language: Option<&str>) -> Result<(), String> {
+    if is_launch_locked_date(local_date) {
+        let is_id = matches!(language.map(str::trim), Some(lang) if lang.eq_ignore_ascii_case("id"));
+        if is_id {
+            return Err(format!(
+                "Just Trace akan resmi dibuka pada {LAUNCH_UNLOCK_DATE} pukul 00:00. Pengaturan tetap dapat diubah sekarang."
+            ));
+        }
+        return Err(format!(
+            "Just Trace officially unlocks on {LAUNCH_UNLOCK_DATE} at 00:00. Settings remain available now."
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 pub struct StorageLock(pub Mutex<()>);
@@ -141,10 +161,6 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, data: &T) -> Result<(), Stri
             .map_err(|e| format!("Failed to flush temp file: {e}"))?;
     }
 
-    // Windows refuses rename over an existing file in some older paths, so remove destination only after temp is flushed.
-    if cfg!(windows) && path.exists() {
-        fs::remove_file(path).map_err(|e| format!("Failed to replace existing file: {e}"))?;
-    }
     fs::rename(&tmp_path, path).map_err(|e| format!("Failed to commit JSON file: {e}"))?;
     Ok(())
 }
@@ -500,5 +516,26 @@ mod tests {
         let bad = b"not an image";
         assert!(save_image_bytes(&dir, "2026-12-24", "image/png", bad).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launch_lock_date_boundaries_and_config_compat() {
+        assert!(is_launch_locked_date("2026-12-24"));
+        assert!(is_launch_locked_date("2026-12-25"));
+        assert!(!is_launch_locked_date("2026-12-26"));
+        assert!(!is_launch_locked_date("2027-01-01"));
+
+        assert!(ensure_launch_unlocked("2026-12-25", Some("en")).is_err());
+        assert!(ensure_launch_unlocked("2026-12-25", Some("id"))
+            .unwrap_err()
+            .contains("2026-12-26"));
+        assert!(ensure_launch_unlocked("2026-12-26", Some("en")).is_ok());
+        assert!(ensure_launch_unlocked("2027-01-01", Some("id")).is_ok());
+
+        // Existing config.json without birthdayUnlockSeen must deserialize cleanly as false.
+        let legacy = r#"{"schemaVersion":1,"onboarded":true,"handle":"efter","cycleStartMonth":12,"cycleStartDay":26}"#;
+        let parsed: UserConfig = serde_json::from_str(legacy).unwrap();
+        assert!(!parsed.birthday_unlock_seen);
+        assert_eq!(parsed.handle, "efter");
     }
 }

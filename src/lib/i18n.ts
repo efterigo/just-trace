@@ -304,6 +304,16 @@ export interface UiCopy {
     midnightNotice: (dateText: string) => string;
     dismiss: string;
   };
+  launchLock: {
+    countdown: (days: number, hours: number, minutes: number) => string;
+    settingsOpenHint: string;
+    lockedPlaceholder: string;
+    lockedActionNotice: string;
+    birthdayTitle: string;
+    birthdaySubtitle: string;
+    birthdayCta: string;
+    opening: string;
+  };
 }
 
 const EN_COPY: UiCopy = {
@@ -588,6 +598,19 @@ const EN_COPY: UiCopy = {
       `Day locked at midnight. Active composer shifted to ${dateText}.`,
     dismiss: 'Dismiss',
   },
+  launchLock: {
+    countdown: (days, hours, minutes) =>
+      days > 0
+        ? `Opens Dec 26, 2026 · ${days}d ${hours}h left`
+        : `Opens Dec 26, 2026 · ${hours}h ${minutes}m left`,
+    settingsOpenHint: 'Settings open',
+    lockedPlaceholder: 'Opens Dec 26, 2026 at 00:00 · Configure Settings anytime',
+    lockedActionNotice: 'Locked until Dec 26, 2026 at 00:00.',
+    birthdayTitle: 'Happy birthday efter, your app is officially unlocked.',
+    birthdaySubtitle: 'Your new cycle is open. Leave your first trace whenever you are ready.',
+    birthdayCta: 'Start Tracing',
+    opening: 'Opening...',
+  },
 };
 
 const ID_COPY: UiCopy = {
@@ -867,6 +890,19 @@ const ID_COPY: UiCopy = {
     midnightNotice: (dateText) =>
       `Hari dikunci saat tengah malam. Bilah input berpindah ke ${dateText}.`,
     dismiss: 'Tutup',
+  },
+  launchLock: {
+    countdown: (days, hours, minutes) =>
+      days > 0
+        ? `Dibuka 26 Des 2026 · ${days}h ${hours}j tersisa`
+        : `Dibuka 26 Des 2026 · ${hours}j ${minutes}m tersisa`,
+    settingsOpenHint: 'Pengaturan terbuka',
+    lockedPlaceholder: 'Dibuka 26 Des 2026 pukul 00:00 · Atur Pengaturan sekarang',
+    lockedActionNotice: 'Terkunci hingga 26 Des 2026 pukul 00:00.',
+    birthdayTitle: 'Happy birthday efter, aplikasi mu sudah resmi dibuka.',
+    birthdaySubtitle: 'Siklus barumu sudah terbuka. Tulis jejak pertamamu kapan pun kamu siap.',
+    birthdayCta: 'Mulai Jejak',
+    opening: 'Membuka...',
   },
 };
 

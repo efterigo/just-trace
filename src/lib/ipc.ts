@@ -24,6 +24,7 @@ import {
   formatCycleLabel,
   getLocalTodayFallback,
 } from './cycleMath';
+import { LAUNCH_UNLOCK_DATE, isDateLaunchLocked } from './launchLock';
 
 const PREVIEW_CONFIG_KEY = 'just-trace-preview-config-v1';
 const PREVIEW_CYCLE_PREFIX = 'just-trace-preview-cycle-v1:';
@@ -156,6 +157,17 @@ function ensurePreviewToday(date: string): string {
   const today = getLocalTodayFallback();
   if (date !== today) {
     throw new Error(`Past and future dates are locked. Changes are only allowed for today (${today}).`);
+  }
+  const config = readPreviewConfig();
+  if (isDateLaunchLocked(today)) {
+    if (config.language === 'id') {
+      throw new Error(
+        `Just Trace akan resmi dibuka pada ${LAUNCH_UNLOCK_DATE} pukul 00:00. Pengaturan tetap dapat diubah sekarang.`
+      );
+    }
+    throw new Error(
+      `Just Trace officially unlocks on ${LAUNCH_UNLOCK_DATE} at 00:00. Settings remain available now.`
+    );
   }
   return today;
 }

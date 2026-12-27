@@ -54,6 +54,7 @@ export interface UserConfig {
   cycleStartDay: number;
   ai: AiConfig;
   language?: AppLanguage;
+  birthdayUnlockSeen?: boolean;
   templateQuestions?: TemplateQuestion[];
 }
 

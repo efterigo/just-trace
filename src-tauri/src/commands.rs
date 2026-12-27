@@ -9,10 +9,10 @@ use crate::models::{
     SCHEMA_VERSION,
 };
 use crate::storage::{
-    ensure_dirs, ensure_today, is_valid_month_day, load_config, load_or_init_cycle, load_year_days,
-    local_today_naive, local_today_str, read_image_as_data_url, remove_attachment_if_exists,
-    save_config_file, save_cycle_file, save_image_bytes, validate_relative_attachment_path,
-    StorageLock,
+    ensure_dirs, ensure_launch_unlocked, ensure_today, is_valid_month_day, load_config,
+    load_or_init_cycle, load_year_days, local_today_naive, local_today_str,
+    read_image_as_data_url, remove_attachment_if_exists, save_config_file, save_cycle_file,
+    save_image_bytes, validate_relative_attachment_path, StorageLock,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -235,6 +235,7 @@ pub fn add_trace(
 
     let base = app_data_path(&app)?;
     let config = load_config(&base)?;
+    ensure_launch_unlocked(&today, config.language.as_deref())?;
     let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
     let now_rfc = Local::now().to_rfc3339();
 
@@ -274,6 +275,7 @@ pub fn update_trace(
 
     let base = app_data_path(&app)?;
     let config = load_config(&base)?;
+    ensure_launch_unlocked(&today, config.language.as_deref())?;
     let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
 
     let day = cycle
@@ -313,6 +315,7 @@ pub fn delete_trace(
 
     let base = app_data_path(&app)?;
     let config = load_config(&base)?;
+    ensure_launch_unlocked(&today, config.language.as_deref())?;
     let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
 
     let mut orphaned_paths = Vec::new();
@@ -370,6 +373,7 @@ pub fn set_manual_level(
 
     let base = app_data_path(&app)?;
     let config = load_config(&base)?;
+    ensure_launch_unlocked(&today, config.language.as_deref())?;
     let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
 
     let day = cycle
@@ -405,6 +409,8 @@ pub fn save_image_attachment(
         .decode(input.data_base64.trim())
         .map_err(|_| "Invalid base64 image payload.".to_string())?;
     let base = app_data_path(&app)?;
+    let config = load_config(&base)?;
+    ensure_launch_unlocked(&today, config.language.as_deref())?;
     let relative_path = save_image_bytes(&base, &today, &input.mime_type, &bytes)?;
 
     Ok(AttachmentRef {
@@ -451,6 +457,7 @@ pub async fn run_daily_audit(
         let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
         let base = app_data_path(&app)?;
         let config = load_config(&base)?;
+        ensure_launch_unlocked(&today, config.language.as_deref())?;
         let cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
         let (traces, chat, manual) = cycle
             .days
@@ -544,6 +551,7 @@ pub async fn send_chat_message(
         let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
         let base = app_data_path(&app)?;
         let config = load_config(&base)?;
+        ensure_launch_unlocked(&today, config.language.as_deref())?;
         let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
         let day = cycle
             .days
@@ -631,6 +639,7 @@ pub async fn generate_annual_recap(
         let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
         let base = app_data_path(&app)?;
         let config = load_config(&base)?;
+        ensure_launch_unlocked(&local_today_str(), config.language.as_deref())?;
         let cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
         if cycle.cycle_id != cycle_id {
             return Err("Requested cycle does not match the active cycle.".to_string());
@@ -659,6 +668,9 @@ pub async fn generate_annual_recap(
         let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
         let config = load_config(&base)?;
         let mut fresh = load_or_init_cycle(&base, &config, local_today_naive())?;
+        if fresh.cycle_id != cycle_id {
+            return Err("Active cycle changed before saving recap.".to_string());
+        }
         fresh.recap = Some(recap.clone());
         save_cycle_file(&base, &fresh)?;
     }

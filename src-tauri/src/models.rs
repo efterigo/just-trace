@@ -100,6 +100,8 @@ pub struct UserConfig {
     pub ai: AiConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(default)]
+    pub birthday_unlock_seen: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub template_questions: Vec<TemplateQuestion>,
 }
@@ -114,6 +116,7 @@ impl Default for UserConfig {
             cycle_start_day: 1,
             ai: AiConfig::default(),
             language: None,
+            birthday_unlock_seen: false,
             template_questions: Vec::new(),
         }
     }

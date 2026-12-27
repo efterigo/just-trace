@@ -42,7 +42,11 @@ import {
   setManualLevel,
   updateTrace,
 } from './lib/ipc';
-import { useMidnightClock } from './hooks/useMidnightClock';
+import {
+  isDateLaunchLocked,
+  useLaunchCountdown,
+  useMidnightClock,
+} from './hooks/useMidnightClock';
 import { GlassRegistry, GlassRegistryContext } from './lib/glassRegistry';
 import { applyTheme, readStoredTheme, type ThemeMode } from './lib/theme';
 import {
@@ -56,6 +60,7 @@ import { LiquidGlassLayer, type LiquidGlassHandle } from './components/LiquidGla
 import { LiquidTabBar } from './components/LiquidTabBar';
 import { TopBar } from './components/TopBar';
 import { OnboardingModal } from './components/OnboardingModal';
+import { BirthdayUnlockModal } from './components/BirthdayUnlockModal';
 import { OverviewCard } from './components/OverviewCard';
 import { CalendarView, type CalendarMode } from './components/CalendarView';
 import { TracesView } from './components/TracesView';
@@ -311,6 +316,8 @@ export function App() {
   }, []);
 
   useMidnightClock(payload?.today ?? null, handleMidnightRollover);
+  const isLaunchLocked = isDateLaunchLocked(payload?.today);
+  const launchCountdown = useLaunchCountdown(isLaunchLocked);
 
   function applyDayUpdate(day: DayRecord) {
     setPayload((prev) => {
@@ -904,6 +911,7 @@ export function App() {
                 onSetManualLevel={handleSetManualLevel}
                 onSelectCell={(cell: HeatmapCell) => setSelectedDate(cell.date)}
                 language={language}
+                launchLocked={isLaunchLocked}
               />
             </div>
 
@@ -1027,6 +1035,8 @@ export function App() {
                 onStartTemplate={handleStartTemplate}
                 onRunDirectAudit={handleRunDirectAudit}
                 language={language}
+                launchLocked={isLaunchLocked}
+                launchCountdown={launchCountdown}
               />
             </div>
           </div>
@@ -1049,6 +1059,19 @@ export function App() {
           onDeleteTrace={handleDeleteTrace}
           onSetManualLevel={handleSetManualLevel}
           language={language}
+          launchLocked={isLaunchLocked}
+        />
+      )}
+
+      {!isLaunchLocked && !payload.config.birthdayUnlockSeen && (
+        <BirthdayUnlockModal
+          language={language}
+          onAcknowledge={async () => {
+            await handleSaveConfig({
+              ...payload.config,
+              birthdayUnlockSeen: true,
+            });
+          }}
         />
       )}
     </div>

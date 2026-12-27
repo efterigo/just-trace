@@ -567,7 +567,6 @@ async fn send_prompt(
             }
             client
                 .post(url)
-                .query(&[("key", api_key)])
                 .header("x-goog-api-key", api_key)
                 .json(&body)
                 .send()
@@ -751,7 +750,6 @@ pub async fn request_chat_reply(
             });
             client
                 .post(url)
-                .query(&[("key", api_key)])
                 .header("x-goog-api-key", api_key)
                 .json(&body)
                 .send()

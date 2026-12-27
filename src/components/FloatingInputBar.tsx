@@ -13,6 +13,7 @@ import { extractHashtagsFromText } from '../lib/cycleMath';
 import { useGlassSurface } from '../lib/glassRegistry';
 import { getCopy } from '../lib/i18n';
 import { saveImageAttachment } from '../lib/ipc';
+import type { LaunchCountdown } from '../lib/launchLock';
 import {
   filterSlashCommands,
   type ChoiceKey,
@@ -23,6 +24,7 @@ import {
   ChatIcon,
   CloseIcon,
   ImageIcon,
+  LockIcon,
   PinStarIcon,
   PlusIcon,
   SendIcon,
@@ -52,6 +54,8 @@ interface FloatingInputBarProps {
   onStartTemplate: () => void;
   onRunDirectAudit: () => void;
   language: AppLanguage;
+  launchLocked?: boolean;
+  launchCountdown?: LaunchCountdown;
 }
 
 const ALLOWED_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
@@ -94,6 +98,8 @@ export function FloatingInputBar({
   onStartTemplate,
   onRunDirectAudit,
   language,
+  launchLocked = false,
+  launchCountdown,
 }: FloatingInputBarProps) {
   const copy = getCopy(language);
   const [content, setContent] = useState('');
@@ -113,7 +119,10 @@ export function FloatingInputBar({
   const lastGlobalSlashAtRef = useRef(0);
   const capsuleRef = useGlassSurface<HTMLFormElement>('input-capsule', 1, 28, 30);
 
-  const slashMatches = useMemo(() => filterSlashCommands(content), [content]);
+  const slashMatches = useMemo(
+    () => (launchLocked ? [] : filterSlashCommands(content)),
+    [content, launchLocked]
+  );
   const slashOpen = !slashDismissed && slashMatches.length > 0;
   const activeSlashIdx =
     slashMatches.length > 0 ? Math.min(slashIndex, slashMatches.length - 1) : 0;
@@ -148,7 +157,7 @@ export function FloatingInputBar({
 
   // Allow A/B/C quick selection when a chat template question is active and composer is empty.
   useEffect(() => {
-    if (!awaitingChoice || content.length > 0) return;
+    if (launchLocked || !awaitingChoice || content.length > 0) return;
     const onGlobalKey = (e: globalThis.KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
@@ -175,6 +184,7 @@ export function FloatingInputBar({
 
   // Global "/" quick-focus shortcut when not already typing in any editable field.
   useEffect(() => {
+    if (launchLocked) return;
     const isEditableElement = (node: EventTarget | null): boolean => {
       if (!(node instanceof HTMLElement)) return false;
       const tag = node.tagName;
@@ -206,7 +216,7 @@ export function FloatingInputBar({
     };
     window.addEventListener('keydown', onGlobalSlash, true);
     return () => window.removeEventListener('keydown', onGlobalSlash, true);
-  }, []);
+  }, [launchLocked]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -426,6 +436,7 @@ export function FloatingInputBar({
   }
 
   const canSave =
+    !launchLocked &&
     ((awaitingTextAnswer && (textAnswerOptional || content.trim().length > 0)) ||
       (chatMode && content.trim().length > 0) ||
       (!awaitingTextAnswer && !chatMode && (content.trim().length > 0 || images.length > 0))) &&
@@ -434,19 +445,46 @@ export function FloatingInputBar({
     !auditing &&
     !chatting;
 
-  const placeholder = awaitingTextAnswer
-    ? copy.inputBar.placeholderTextAnswer(textAnswerOptional)
-    : chatMode
-      ? chatting
-        ? copy.chatStream.thinking
-        : copy.inputBar.placeholderChat
-      : awaitingChoice
-        ? copy.inputBar.placeholderChoice
-        : copy.inputBar.placeholderTrace;
+  const placeholder = launchLocked
+    ? copy.launchLock.lockedPlaceholder
+    : awaitingTextAnswer
+      ? copy.inputBar.placeholderTextAnswer(textAnswerOptional)
+      : chatMode
+        ? chatting
+          ? copy.chatStream.thinking
+          : copy.inputBar.placeholderChat
+        : awaitingChoice
+          ? copy.inputBar.placeholderChoice
+          : copy.inputBar.placeholderTrace;
 
   return (
     <div className="relative">
-      {chatMode && !slashOpen && (
+      {launchLocked && launchCountdown && (
+        <div className="mb-2 flex items-center justify-center px-1">
+          <div
+            role="status"
+            aria-live="polite"
+            className="inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--glass-popover-bg)] px-3.5 py-1 text-[11px] text-[var(--color-ink-secondary)] shadow-[0_6px_18px_var(--glass-shadow)] backdrop-blur-md tabular-nums"
+          >
+            <LockIcon size={12} className="shrink-0 text-[var(--color-ink-primary)]" />
+            <span className="font-medium text-[var(--color-ink-primary)]">
+              {copy.launchLock.countdown(
+                launchCountdown.days,
+                launchCountdown.hours,
+                launchCountdown.minutes
+              )}
+            </span>
+            <span aria-hidden="true" className="text-[var(--color-ink-muted)]">
+              &middot;
+            </span>
+            <span className="text-[var(--color-ink-muted)]">
+              {copy.launchLock.settingsOpenHint}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {!launchLocked && chatMode && !slashOpen && (
         <div className="mb-2 flex items-center justify-between px-1">
           <div className="inline-flex items-center gap-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--glass-popover-bg)] px-3 py-1 text-[11px] text-[var(--color-ink-secondary)] shadow-[0_6px_18px_var(--glass-shadow)] backdrop-blur-md">
             <ChatIcon size={12} className="text-[var(--color-ink-primary)]" />
@@ -556,21 +594,24 @@ export function FloatingInputBar({
             />
             <button
               type="button"
+              disabled={launchLocked}
               aria-label={copy.inputBar.openActionsAria}
               aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-expanded={!launchLocked && menuOpen}
+              onClick={() => {
+                if (!launchLocked) setMenuOpen((prev) => !prev);
+              }}
                 className={[
-                  'inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors',
-                  menuOpen
+                  'inline-flex h-8 w-8 items-center justify-center rounded-full border transition-colors disabled:opacity-40',
+                  !launchLocked && menuOpen
                     ? 'border-[var(--color-accent)] bg-[var(--color-tile-active)] text-[var(--color-ink-primary)]'
                     : 'border-[var(--color-border-subtle)] bg-[var(--color-tile)]/70 text-[var(--color-ink-secondary)] hover:border-[var(--color-border-strong)] hover:text-[var(--color-ink-primary)]',
                 ].join(' ')}
               >
-                <PlusIcon size={16} />
+                {launchLocked ? <LockIcon size={14} /> : <PlusIcon size={16} />}
               </button>
 
-              {menuOpen && (
+              {!launchLocked && menuOpen && (
                 <div
                   role="menu"
                   aria-label="Trace actions"
@@ -644,8 +685,10 @@ export function FloatingInputBar({
               ref={textareaRef}
               id="trace-input"
               rows={1}
-              value={content}
+              disabled={launchLocked}
+              value={launchLocked ? '' : content}
               onChange={(e) => {
+                if (launchLocked) return;
                 const next = e.target.value;
                 if (next === '\n' || next === '\r\n') {
                   setContent('');
@@ -677,7 +720,7 @@ export function FloatingInputBar({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 pb-0.5">
-            {!awaitingTextAnswer && !chatMode && (
+            {!launchLocked && !awaitingTextAnswer && !chatMode && (
               <button
                 type="button"
                 aria-pressed={highlighted}
