@@ -211,15 +211,21 @@ export interface UiCopy {
     aiTitle: string;
     aiDesc: string;
     providerLabel: string;
+    ollamaOption: string;
+    ollamaLocalNote: string;
+    ollamaSaved: string;
     modelLabel: string;
     apiKeyLabel: string;
     apiKeyPlaceholder: string;
     showKey: string;
     hideKey: string;
+    clearKey: string;
+    enterKeyBeforeTest: string;
     saveAi: string;
     testConnection: string;
     testing: string;
     aiSaved: string;
+    aiKeyCleared: string;
     storageTitle: string;
     storageDesc: string;
     openDataFolder: string;
@@ -313,6 +319,36 @@ export interface UiCopy {
     birthdaySubtitle: string;
     birthdayCta: string;
     opening: string;
+  };
+  errors: {
+    onlyPngJpegWebp: string;
+    imageTooLarge: string;
+    saveImageFailed: string;
+    enterAnswer: string;
+    writeMessage: string;
+    sendChatFailed: string;
+    writeNoteOrImage: string;
+    saveTraceFailed: string;
+    updateTraceFailed: string;
+    updateHighlightFailed: string;
+    deleteTraceFailed: string;
+    enterHandle: string;
+    handleTooLong: string;
+    saveSetupFailed: string;
+    saveStateFailed: string;
+    exportPngFailed: string;
+    generateRecapFailed: string;
+    keepOneQuestion: string;
+    questionNeedsPrompt: (num: number) => string;
+    fillAllOptionLabels: (num: number) => string;
+    saveQuestionsFailed: string;
+    questionsSavedCount: (count: number) => string;
+    handleEmpty: string;
+    profileSavedLocal: string;
+    saveProfileFailed: string;
+    saveAiFailed: string;
+    testConnectionFailed: string;
+    openFolderFailed: string;
   };
 }
 
@@ -485,18 +521,24 @@ const EN_COPY: UiCopy = {
     textType: 'Free Text',
     optionsLabel: 'Options (A/B/C)',
     allowSkip: 'Optional (allow Skip)',
-    aiTitle: 'AI Daily Audit (BYOK)',
-    aiDesc: 'Optional free-tier API key stored locally only. Works 100% offline without a key.',
+    aiTitle: 'AI Daily Audit (BYOK / Local)',
+    aiDesc: 'Optional API key stored locally, or use Ollama on your device without a key. Works 100% offline.',
     providerLabel: 'Provider',
+    ollamaOption: 'Ollama (Local)',
+    ollamaLocalNote: 'Runs locally via http://localhost:11434/api/chat. No API key required. Make sure Ollama is running and the model is pulled (e.g. ollama pull qwen3.5:4b).',
+    ollamaSaved: 'Ollama settings saved locally. No API key required.',
     modelLabel: 'Model ID',
-    apiKeyLabel: 'API Key',
-    apiKeyPlaceholder: 'Paste your API key (stored locally only)',
+    apiKeyLabel: 'API key (leave blank for offline mode)',
+    apiKeyPlaceholder: 'Paste your provider API key',
     showKey: 'Show',
     hideKey: 'Hide',
+    clearKey: 'Clear key',
+    enterKeyBeforeTest: 'Enter an API key before testing.',
     saveAi: 'Save AI settings',
     testConnection: 'Test connection',
     testing: 'Testing...',
-    aiSaved: 'AI settings saved locally.',
+    aiSaved: 'AI settings saved locally in config.json.',
+    aiKeyCleared: 'API key cleared. Daily Audit will run offline.',
     storageTitle: 'Local Storage',
     storageDesc: 'All JSON logs and pasted images stay on this device.',
     openDataFolder: 'Open local data folder',
@@ -610,6 +652,37 @@ const EN_COPY: UiCopy = {
     birthdaySubtitle: 'Your new cycle is open. Leave your first trace whenever you are ready.',
     birthdayCta: 'Start Tracing',
     opening: 'Opening...',
+  },
+  errors: {
+    onlyPngJpegWebp: 'Only PNG, JPEG, and WebP images are supported.',
+    imageTooLarge: 'Image exceeds the 10 MB limit.',
+    saveImageFailed: 'Failed to save pasted image.',
+    enterAnswer: 'Enter an answer for this question before continuing.',
+    writeMessage: 'Write a message before sending.',
+    sendChatFailed: 'Failed to send chat message.',
+    writeNoteOrImage: 'Write a note or paste an image before saving.',
+    saveTraceFailed: 'Failed to save trace.',
+    updateTraceFailed: 'Failed to update trace.',
+    updateHighlightFailed: 'Failed to update highlight.',
+    deleteTraceFailed: 'Failed to delete trace.',
+    enterHandle: 'Enter a name or handle to personalize your log.',
+    handleTooLong: 'Handle must be 40 characters or fewer.',
+    saveSetupFailed: 'Failed to save setup.',
+    saveStateFailed: 'Unable to save state.',
+    exportPngFailed: 'Failed to export PNG.',
+    generateRecapFailed: 'Failed to generate recap.',
+    keepOneQuestion: 'Keep at least 1 check-in question.',
+    questionNeedsPrompt: (num) => `Question ${num} needs a prompt.`,
+    fillAllOptionLabels: (num) => `Fill in all option labels for question ${num}.`,
+    saveQuestionsFailed: 'Failed to save check-in questions.',
+    questionsSavedCount: (count) =>
+      `Saved ${count} daily check-in ${count === 1 ? 'question' : 'questions'} to config.json.`,
+    handleEmpty: 'Handle cannot be empty.',
+    profileSavedLocal: 'Profile and tracking cycle saved locally.',
+    saveProfileFailed: 'Failed to save profile.',
+    saveAiFailed: 'Failed to save AI settings.',
+    testConnectionFailed: 'Connection test failed.',
+    openFolderFailed: 'Unable to open local data folder.',
   },
 };
 
@@ -778,18 +851,24 @@ const ID_COPY: UiCopy = {
     textType: 'Teks Bebas',
     optionsLabel: 'Opsi (A/B/C)',
     allowSkip: 'Opsional (boleh Lewati)',
-    aiTitle: 'Audit Harian AI (BYOK)',
-    aiDesc: 'API key opsional disimpan lokal saja. Tetap berjalan 100% offline tanpa key.',
+    aiTitle: 'Audit Harian AI (BYOK / Lokal)',
+    aiDesc: 'API key opsional disimpan lokal, atau gunakan Ollama di perangkatmu tanpa key. Tetap berjalan 100% offline.',
     providerLabel: 'Penyedia',
+    ollamaOption: 'Ollama (Lokal)',
+    ollamaLocalNote: 'Berjalan lokal lewat http://localhost:11434/api/chat. Tidak perlu API key. Pastikan Ollama aktif dan model sudah diunduh (mis. ollama pull qwen3.5:4b).',
+    ollamaSaved: 'Pengaturan Ollama tersimpan lokal. Tidak perlu API key.',
     modelLabel: 'ID Model',
-    apiKeyLabel: 'API Key',
-    apiKeyPlaceholder: 'Tempel API key kamu (hanya disimpan lokal)',
+    apiKeyLabel: 'API key (kosongkan untuk mode offline)',
+    apiKeyPlaceholder: 'Tempel API key penyedia kamu',
     showKey: 'Lihat',
     hideKey: 'Sembunyi',
+    clearKey: 'Hapus key',
+    enterKeyBeforeTest: 'Masukkan API key sebelum menguji koneksi.',
     saveAi: 'Simpan pengaturan AI',
     testConnection: 'Uji koneksi',
     testing: 'Menguji...',
-    aiSaved: 'Pengaturan AI tersimpan lokal.',
+    aiSaved: 'Pengaturan AI tersimpan lokal di config.json.',
+    aiKeyCleared: 'API key dihapus. Audit Harian akan berjalan offline.',
     storageTitle: 'Penyimpanan Lokal',
     storageDesc: 'Semua log JSON dan gambar tetap tersimpan di perangkat ini.',
     openDataFolder: 'Buka folder data lokal',
@@ -903,6 +982,37 @@ const ID_COPY: UiCopy = {
     birthdaySubtitle: 'Siklus barumu sudah terbuka. Tulis jejak pertamamu kapan pun kamu siap.',
     birthdayCta: 'Mulai Jejak',
     opening: 'Membuka...',
+  },
+  errors: {
+    onlyPngJpegWebp: 'Hanya gambar PNG, JPEG, dan WebP yang didukung.',
+    imageTooLarge: 'Ukuran gambar melebihi batas 10 MB.',
+    saveImageFailed: 'Gagal menyimpan gambar.',
+    enterAnswer: 'Tulis jawaban untuk pertanyaan ini sebelum melanjutkan.',
+    writeMessage: 'Tulis pesan sebelum mengirim.',
+    sendChatFailed: 'Gagal mengirim pesan obrolan.',
+    writeNoteOrImage: 'Tulis catatan atau tempel gambar sebelum menyimpan.',
+    saveTraceFailed: 'Gagal menyimpan jejak.',
+    updateTraceFailed: 'Gagal memperbarui jejak.',
+    updateHighlightFailed: 'Gagal memperbarui sorotan.',
+    deleteTraceFailed: 'Gagal menghapus jejak.',
+    enterHandle: 'Masukkan nama atau panggilan untuk mempersonalisasi log kamu.',
+    handleTooLong: 'Nama maksimal 40 karakter.',
+    saveSetupFailed: 'Gagal menyimpan pengaturan awal.',
+    saveStateFailed: 'Gagal menyimpan status.',
+    exportPngFailed: 'Gagal mengekspor PNG.',
+    generateRecapFailed: 'Gagal membuat rekap.',
+    keepOneQuestion: 'Sisakan minimal 1 pertanyaan check-in.',
+    questionNeedsPrompt: (num) => `Pertanyaan ${num} harus memiliki isi.`,
+    fillAllOptionLabels: (num) => `Isi semua label opsi untuk pertanyaan ${num}.`,
+    saveQuestionsFailed: 'Gagal menyimpan pertanyaan check-in.',
+    questionsSavedCount: (count) =>
+      `Berhasil menyimpan ${count} pertanyaan check-in harian ke config.json.`,
+    handleEmpty: 'Nama tidak boleh kosong.',
+    profileSavedLocal: 'Profil dan siklus pelacakan tersimpan lokal.',
+    saveProfileFailed: 'Gagal menyimpan profil.',
+    saveAiFailed: 'Gagal menyimpan pengaturan AI.',
+    testConnectionFailed: 'Uji koneksi gagal.',
+    openFolderFailed: 'Gagal membuka folder data lokal.',
   },
 };
 

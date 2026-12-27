@@ -25,7 +25,7 @@ export function BirthdayUnlockModal({
     try {
       await onAcknowledge();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save state.');
+      setError(err instanceof Error ? err.message : copy.errors.saveStateFailed);
       setSaving(false);
     }
   }

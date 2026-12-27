@@ -1,6 +1,6 @@
 export const SCHEMA_VERSION = 1;
 
-export type AiProvider = 'gemini' | 'groq' | 'openrouter';
+export type AiProvider = 'gemini' | 'groq' | 'openrouter' | 'ollama';
 export type AppLanguage = 'en' | 'id';
 export type Mood = 'Focused' | 'Flow' | 'Chill' | 'Tired';
 export type HeatmapLevel = 0 | 1 | 2 | 3;
@@ -15,7 +15,12 @@ export const DEFAULT_MODELS: Record<AiProvider, string> = {
   gemini: 'gemini-3.5-flash-lite',
   groq: 'llama-3.3-70b-versatile',
   openrouter: 'meta-llama/llama-3.3-70b-instruct:free',
+  ollama: 'qwen3.5:4b',
 };
+
+export function isAiConfigured(ai: AiConfig): boolean {
+  return ai.provider === 'ollama' || ai.apiKey.trim().length > 0;
+}
 
 export interface AiConfig {
   provider: AiProvider;

@@ -2,8 +2,8 @@ use crate::models::{
     AiConfig, AiProvider, AnnualRecapCache, AuditLabel, ChatMessage, CheckInAnswers, CycleData,
     DailyAudit, Mood, TraceEntry,
 };
-use crate::storage::format_cycle_label;
-use chrono::Local;
+use crate::storage::{format_cycle_label, is_id_language, localized_msg};
+use chrono::{DateTime, Datelike, Local, Weekday};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -11,6 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 const REQUEST_TIMEOUT_SECS: u64 = 25;
+const OLLAMA_TIMEOUT_SECS: u64 = 90;
+const OLLAMA_CHAT_URL: &str = "http://localhost:11434/api/chat";
+const OLLAMA_NUM_CTX: u32 = 4096;
 
 #[derive(Debug, Deserialize)]
 struct RawDailyAudit {
@@ -37,6 +40,7 @@ fn provider_name(provider: AiProvider) -> &'static str {
         AiProvider::Gemini => "Gemini",
         AiProvider::Groq => "Groq",
         AiProvider::Openrouter => "OpenRouter",
+        AiProvider::Ollama => "Ollama",
     }
 }
 
@@ -45,6 +49,19 @@ fn default_model(provider: AiProvider) -> &'static str {
         AiProvider::Gemini => "gemini-3.5-flash-lite",
         AiProvider::Groq => "llama-3.3-70b-versatile",
         AiProvider::Openrouter => "meta-llama/llama-3.3-70b-instruct:free",
+        AiProvider::Ollama => "qwen3.5:4b",
+    }
+}
+
+pub fn is_provider_configured(ai: &AiConfig) -> bool {
+    matches!(ai.provider, AiProvider::Ollama) || !ai.api_key.trim().is_empty()
+}
+
+fn client_timeout_secs(provider: AiProvider) -> u64 {
+    if provider == AiProvider::Ollama {
+        OLLAMA_TIMEOUT_SECS
+    } else {
+        REQUEST_TIMEOUT_SECS
     }
 }
 
@@ -52,13 +69,259 @@ fn resolved_model(ai: &AiConfig) -> String {
     let trimmed = ai.model.trim();
     let normalized = match ai.provider {
         AiProvider::Gemini => trimmed.strip_prefix("models/").unwrap_or(trimmed).trim(),
-        AiProvider::Groq | AiProvider::Openrouter => trimmed,
+        AiProvider::Groq | AiProvider::Openrouter | AiProvider::Ollama => trimmed,
     };
     if normalized.is_empty() {
         default_model(ai.provider).to_string()
     } else {
         normalized.to_string()
     }
+}
+
+fn daily_audit_json_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "level": { "type": "integer", "enum": [1, 2, 3] },
+            "label": { "type": "string", "enum": ["Low", "Medium", "Optimal"] },
+            "summary": { "type": "string" },
+            "tags": {
+                "type": "array",
+                "items": { "type": "string" }
+            },
+            "mood": { "type": "string", "enum": ["Focused", "Flow", "Chill", "Tired"] }
+        },
+        "required": ["level", "label", "summary", "tags", "mood"]
+    })
+}
+
+fn annual_recap_json_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "growthComparison": { "type": "string" },
+            "personaTitle": { "type": "string" },
+            "closingNote": { "type": "string" }
+        },
+        "required": ["growthComparison", "personaTitle", "closingNote"]
+    })
+}
+
+fn build_ollama_chat_body(
+    model: &str,
+    messages: Value,
+    format_schema: Option<Value>,
+    temperature: Option<f32>,
+) -> Value {
+    let mut options = json!({
+        "num_ctx": OLLAMA_NUM_CTX
+    });
+    if let Some(temp) = temperature {
+        options["temperature"] = if temp == 0.0 { json!(0) } else { json!(temp) };
+    }
+    let mut body = json!({
+        "model": model,
+        "messages": messages,
+        "stream": false,
+        "think": false,
+        "options": options
+    });
+    if let Some(schema) = format_schema {
+        body["format"] = schema;
+    }
+    body
+}
+
+fn format_local_datetime(dt: DateTime<Local>, language: Option<&str>) -> String {
+    let weekday = match (is_id_language(language), dt.weekday()) {
+        (true, Weekday::Mon) => "Senin",
+        (true, Weekday::Tue) => "Selasa",
+        (true, Weekday::Wed) => "Rabu",
+        (true, Weekday::Thu) => "Kamis",
+        (true, Weekday::Fri) => "Jumat",
+        (true, Weekday::Sat) => "Sabtu",
+        (true, Weekday::Sun) => "Minggu",
+        (false, Weekday::Mon) => "Monday",
+        (false, Weekday::Tue) => "Tuesday",
+        (false, Weekday::Wed) => "Wednesday",
+        (false, Weekday::Thu) => "Thursday",
+        (false, Weekday::Fri) => "Friday",
+        (false, Weekday::Sat) => "Saturday",
+        (false, Weekday::Sun) => "Sunday",
+    };
+    format!("{weekday}, {}", dt.format("%Y-%m-%d %H:%M"))
+}
+
+fn current_local_datetime_context(language: Option<&str>) -> String {
+    format_local_datetime(Local::now(), language)
+}
+
+fn format_entry_time(timestamp: &str) -> String {
+    DateTime::parse_from_rfc3339(timestamp.trim())
+        .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+fn format_chat_with_time(timestamp: &str, content: &str) -> String {
+    let time = format_entry_time(timestamp);
+    if time.is_empty() {
+        content.to_string()
+    } else {
+        format!("[{time}] {content}")
+    }
+}
+
+fn build_chat_system_prompt(
+    ai: &AiConfig,
+    language: Option<&str>,
+    today_traces: &[TraceEntry],
+    now_context: &str,
+) -> String {
+    let name = provider_name(ai.provider);
+    let model = resolved_model(ai);
+    let lang_instruction = if is_indonesian(language) {
+        "Respond strictly in natural Indonesian (Bahasa Indonesia) for all summaries, tags/feedback, and chat replies, while keeping JSON keys strictly in English."
+    } else {
+        "Always respond in the same language the user writes in (defaulting to English if unclear)."
+    };
+
+    let traces_brief: Vec<String> = today_traces
+        .iter()
+        .take(8)
+        .map(|t| {
+            let short: String = t.content.chars().take(140).collect();
+            let time = format_entry_time(&t.created_at);
+            if time.is_empty() {
+                format!("- {short}")
+            } else {
+                format!("- [{time}] {short}")
+            }
+        })
+        .collect();
+
+    let mut system_prompt = format!(
+        "You are a calm, grounded, concise reflective companion inside Just Trace, a personal daily logbook. \
+Current local date and time: {now_context}. \
+Active AI configuration: {name} ({model}). \
+Reply in 2 to 4 short sentences max. {lang_instruction} \
+Never fabricate facts, events, or details that are not in today's logs or this conversation. \
+If the user asks what model you are, answer accurately with \"{name} ({model})\". \
+If the information provided is missing or unclear, ask exactly one concise clarifying question. \
+Never use em dashes or flattery."
+    );
+    if !traces_brief.is_empty() {
+        system_prompt.push_str("\n\nBrief context from the user's traces logged today:\n");
+        system_prompt.push_str(&traces_brief.join("\n"));
+    }
+    system_prompt
+}
+
+fn build_daily_audit_prompts(
+    language: Option<&str>,
+    answers: &CheckInAnswers,
+    today_traces: &[TraceEntry],
+    today_chat: &[ChatMessage],
+    now_context: &str,
+) -> (String, String) {
+    let lang_instruction = if is_indonesian(language) {
+        "Respond strictly in natural Indonesian (Bahasa Indonesia) for all summaries, tags/feedback, and chat replies, while keeping JSON keys strictly in English. Keep enum values (label, mood) strictly in English."
+    } else {
+        "Write the summary in the same language the user wrote in (defaulting to English if unclear), while keeping all JSON keys and enum values (label, mood) strictly in English."
+    };
+    let system_prompt = format!(
+        "You are a concise, objective daily log auditor. Current local date and time: {now_context}. \
+Infer the day's score, mood, tags, and summary from the user's template check-in answers, free-form traces, and/or /chat conversation. \
+Return ONLY valid JSON matching this exact schema: {{\"level\": 1 | 2 | 3, \"label\": \"Low\" | \"Medium\" | \"Optimal\", \"summary\": \"1-2 objective sentences without em dashes.\", \"tags\": [\"#build\"], \"mood\": \"Focused\" | \"Flow\" | \"Chill\" | \"Tired\"}}. \
+Level rubric: 1=Low (minimal output, poor rest or rough day), 2=Medium (solid steady effort), 3=Optimal (clear progress and good recovery/consistency). \
+Do not fabricate facts. If the available information is limited or brief, state plainly in the summary that the information is limited. \
+{lang_instruction} Never use em dashes or flattery."
+    );
+
+    let mut template_lines = Vec::new();
+    if !answers.responses.is_empty() {
+        for pair in &answers.responses {
+            let q = pair.question.trim();
+            let a = pair.answer.trim();
+            if !q.is_empty() && !a.is_empty() {
+                template_lines.push(format!("- {q}: {a}"));
+            }
+        }
+    } else {
+        if !answers.overall_vibe.trim().is_empty() {
+            template_lines.push(format!("- Overall day: {}", answers.overall_vibe.trim()));
+        }
+        if !answers.sleep.trim().is_empty() {
+            template_lines.push(format!("- Sleep: {}", answers.sleep.trim()));
+        }
+        if !answers.nutrition.trim().is_empty() {
+            template_lines.push(format!("- Meals: {}", answers.nutrition.trim()));
+        }
+        if !answers.accomplished.trim().is_empty() {
+            template_lines.push(format!("- Worked on: {}", answers.accomplished.trim()));
+        }
+        if !answers.highlight_or_blocker.trim().is_empty() {
+            template_lines.push(format!(
+                "- Highlight or blocker: {}",
+                answers.highlight_or_blocker.trim()
+            ));
+        }
+    }
+
+    let traces_context: Vec<String> = today_traces
+        .iter()
+        .take(15)
+        .map(|t| {
+            let short: String = t.content.chars().take(200).collect();
+            let pin = if t.highlighted { " [pinned]" } else { "" };
+            let time = format_entry_time(&t.created_at);
+            let time_prefix = if time.is_empty() {
+                String::new()
+            } else {
+                format!("[{time}] ")
+            };
+            if t.tags.is_empty() {
+                format!("- {time_prefix}{short}{pin}")
+            } else {
+                format!("- {time_prefix}{short} [{}]{pin}", t.tags.join(" "))
+            }
+        })
+        .collect();
+
+    let chat_context: Vec<String> = today_chat
+        .iter()
+        .take(20)
+        .map(|m| {
+            let role = if m.role == "assistant" { "AI" } else { "User" };
+            let short: String = m.content.chars().take(200).collect();
+            let time = format_entry_time(&m.timestamp);
+            if time.is_empty() {
+                format!("- {role}: {short}")
+            } else {
+                format!("- [{time}] {role}: {short}")
+            }
+        })
+        .collect();
+
+    let user_prompt = format!(
+        "Current local date and time: {now_context}\n\nDaily template answers:\n{}\n\nFree-form traces today:\n{}\n\nToday's /chat conversation:\n{}",
+        if template_lines.is_empty() {
+            "(none provided)".to_string()
+        } else {
+            template_lines.join("\n")
+        },
+        if traces_context.is_empty() {
+            "(none)".to_string()
+        } else {
+            traces_context.join("\n")
+        },
+        if chat_context.is_empty() {
+            "(none)".to_string()
+        } else {
+            chat_context.join("\n")
+        }
+    );
+
+    (system_prompt, user_prompt)
 }
 
 fn label_for_level(level: u8) -> AuditLabel {
@@ -137,17 +400,49 @@ pub fn parse_daily_audit_json(
     provider: AiProvider,
     answers: CheckInAnswers,
 ) -> Result<DailyAudit, String> {
-    let json_slice = extract_json_object(raw)?;
-    let parsed: RawDailyAudit = serde_json::from_str(json_slice)
-        .map_err(|_| "AI returned an unreadable response format.".to_string())?;
+    parse_daily_audit_json_localized(raw, provider, answers, None)
+}
+
+fn parse_daily_audit_json_localized(
+    raw: &str,
+    provider: AiProvider,
+    answers: CheckInAnswers,
+    language: Option<&str>,
+) -> Result<DailyAudit, String> {
+    let json_slice = extract_json_object(raw).map_err(|_| {
+        localized_msg(
+            language,
+            "AI returned an unreadable response format.",
+            "AI mengembalikan format respons yang tidak dapat dibaca.",
+        )
+        .to_string()
+    })?;
+    let parsed: RawDailyAudit = serde_json::from_str(json_slice).map_err(|_| {
+        localized_msg(
+            language,
+            "AI returned an unreadable response format.",
+            "AI mengembalikan format respons yang tidak dapat dibaca.",
+        )
+        .to_string()
+    })?;
 
     if !(1..=3).contains(&parsed.level) {
-        return Err("AI returned an out-of-range level (expected 1, 2, or 3).".to_string());
+        return Err(localized_msg(
+            language,
+            "AI returned an out-of-range level (expected 1, 2, or 3).",
+            "AI mengembalikan level di luar rentang (harus 1, 2, atau 3).",
+        )
+        .to_string());
     }
 
     let summary = strip_em_dashes(&parsed.summary);
     if summary.is_empty() {
-        return Err("AI returned an empty summary.".to_string());
+        return Err(localized_msg(
+            language,
+            "AI returned an empty summary.",
+            "AI mengembalikan ringkasan kosong.",
+        )
+        .to_string());
     }
 
     Ok(DailyAudit {
@@ -164,15 +459,41 @@ pub fn parse_daily_audit_json(
 }
 
 pub fn parse_recap_json(raw: &str, cycle_id: &str) -> Result<AnnualRecapCache, String> {
-    let json_slice = extract_json_object(raw)?;
-    let parsed: RawRecap = serde_json::from_str(json_slice)
-        .map_err(|_| "AI returned an unreadable recap format.".to_string())?;
+    parse_recap_json_localized(raw, cycle_id, None)
+}
+
+fn parse_recap_json_localized(
+    raw: &str,
+    cycle_id: &str,
+    language: Option<&str>,
+) -> Result<AnnualRecapCache, String> {
+    let json_slice = extract_json_object(raw).map_err(|_| {
+        localized_msg(
+            language,
+            "AI returned an unreadable recap format.",
+            "AI mengembalikan format rekap yang tidak dapat dibaca.",
+        )
+        .to_string()
+    })?;
+    let parsed: RawRecap = serde_json::from_str(json_slice).map_err(|_| {
+        localized_msg(
+            language,
+            "AI returned an unreadable recap format.",
+            "AI mengembalikan format rekap yang tidak dapat dibaca.",
+        )
+        .to_string()
+    })?;
 
     let growth = strip_em_dashes(&parsed.growth_comparison);
     let title = strip_em_dashes(&parsed.persona_title);
     let closing = strip_em_dashes(&parsed.closing_note);
     if growth.is_empty() || title.is_empty() || closing.is_empty() {
-        return Err("AI returned incomplete recap fields.".to_string());
+        return Err(localized_msg(
+            language,
+            "AI returned incomplete recap fields.",
+            "AI mengembalikan bagian rekap yang tidak lengkap.",
+        )
+        .to_string());
     }
 
     Ok(AnnualRecapCache {
@@ -186,7 +507,7 @@ pub fn parse_recap_json(raw: &str, cycle_id: &str) -> Result<AnnualRecapCache, S
 }
 
 fn is_indonesian(language: Option<&str>) -> bool {
-    matches!(language.map(str::trim), Some(lang) if lang.eq_ignore_ascii_case("id"))
+    is_id_language(language)
 }
 
 pub fn build_offline_audit(
@@ -442,9 +763,9 @@ pub fn build_offline_recap(cycle: &CycleData) -> AnnualRecapCache {
     }
 }
 
-fn build_client() -> Result<Client, String> {
+fn build_client(provider: AiProvider) -> Result<Client, String> {
     Client::builder()
-        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .timeout(Duration::from_secs(client_timeout_secs(provider)))
         .build()
         .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
 }
@@ -484,6 +805,7 @@ fn extract_provider_error_detail(body: &str) -> Option<String> {
     Some(trimmed.chars().take(220).collect())
 }
 
+#[cfg(test)]
 fn format_http_error(
     provider: AiProvider,
     model: &str,
@@ -491,18 +813,58 @@ fn format_http_error(
     body: &str,
     api_key: &str,
 ) -> String {
+    format_http_error_localized(provider, model, status, body, api_key, None)
+}
+
+fn format_http_error_localized(
+    provider: AiProvider,
+    model: &str,
+    status: reqwest::StatusCode,
+    body: &str,
+    api_key: &str,
+    language: Option<&str>,
+) -> String {
     let name = provider_name(provider);
     let code = status.as_u16();
-    if let Some(detail) = extract_provider_error_detail(body) {
+    let detail = extract_provider_error_detail(body);
+    if provider == AiProvider::Ollama {
+        let lower_detail = detail.as_deref().unwrap_or("").to_lowercase();
+        if code == 404 || lower_detail.contains("not found") || lower_detail.contains("try pulling") {
+            return if is_indonesian(language) {
+                format!("Model Ollama '{model}' belum tersedia. Unduh dulu dengan: ollama pull {model}")
+            } else {
+                format!("Ollama model '{model}' was not found. Pull it first with: ollama pull {model}")
+            };
+        }
+    }
+    if let Some(detail) = detail {
         let clean = redact_and_clean(&detail, api_key);
         if !clean.is_empty() {
             return format!("{name} HTTP {code}: {clean}");
         }
     }
     match code {
-        401 | 403 => format!("{name} HTTP {code}: Invalid API key or unauthorized."),
-        404 => format!("{name} HTTP {code}: Model '{model}' was not found."),
-        429 => format!("{name} HTTP {code}: Rate limit or quota exceeded."),
+        401 | 403 => {
+            if is_indonesian(language) {
+                format!("{name} HTTP {code}: API key tidak valid atau tidak memiliki izin.")
+            } else {
+                format!("{name} HTTP {code}: Invalid API key or unauthorized.")
+            }
+        }
+        404 => {
+            if is_indonesian(language) {
+                format!("{name} HTTP {code}: Model '{model}' tidak ditemukan.")
+            } else {
+                format!("{name} HTTP {code}: Model '{model}' was not found.")
+            }
+        }
+        429 => {
+            if is_indonesian(language) {
+                format!("{name} HTTP {code}: Batas permintaan atau kuota terlampaui.")
+            } else {
+                format!("{name} HTTP {code}: Rate limit or quota exceeded.")
+            }
+        }
         _ => {
             let reason = status.canonical_reason().unwrap_or("Request failed");
             format!("{name} HTTP {code} ({reason}).")
@@ -510,7 +872,32 @@ fn format_http_error(
     }
 }
 
-fn format_reqwest_error(provider: AiProvider, err: reqwest::Error, api_key: &str) -> String {
+fn format_reqwest_error(
+    provider: AiProvider,
+    err: reqwest::Error,
+    api_key: &str,
+    language: Option<&str>,
+) -> String {
+    if provider == AiProvider::Ollama {
+        if err.is_connect() {
+            return if is_indonesian(language) {
+                "Ollama tidak aktif di http://localhost:11434. Jalankan Ollama (ollama serve) lalu coba lagi."
+                    .to_string()
+            } else {
+                "Ollama is not running at http://localhost:11434. Start Ollama (ollama serve) and try again."
+                    .to_string()
+            };
+        }
+        if err.is_timeout() {
+            return if is_indonesian(language) {
+                "Permintaan Ollama melewati batas waktu 90 detik. Model mungkin masih dimuat atau terlalu lambat di perangkat ini."
+                    .to_string()
+            } else {
+                "Ollama request timed out after 90s. The model may still be loading or too slow for this device."
+                    .to_string()
+            };
+        }
+    }
     let name = provider_name(provider);
     let kind = if err.is_timeout() {
         "Request timed out"
@@ -529,18 +916,26 @@ fn format_reqwest_error(provider: AiProvider, err: reqwest::Error, api_key: &str
 
 async fn send_prompt(
     ai: &AiConfig,
+    language: Option<&str>,
     system_prompt: &str,
     user_prompt: &str,
-    force_json: bool,
+    json_schema: Option<Value>,
+    ollama_temperature: Option<f32>,
 ) -> Result<String, String> {
     let api_key = ai.api_key.trim();
-    if api_key.is_empty() {
-        return Err("No API key provided. Paste your API key before testing.".to_string());
+    if ai.provider != AiProvider::Ollama && api_key.is_empty() {
+        return Err(localized_msg(
+            language,
+            "No API key provided. Paste your API key before testing.",
+            "API key belum diisi. Tempel API key kamu terlebih dahulu.",
+        )
+        .to_string());
     }
     let model = resolved_model(ai);
-    let client = build_client()?;
+    let client = build_client(ai.provider)?;
     let name = provider_name(ai.provider);
     let sys_trimmed = system_prompt.trim();
+    let force_json = json_schema.is_some();
 
     let resp = match ai.provider {
         AiProvider::Gemini => {
@@ -619,22 +1014,35 @@ async fn send_prompt(
                 .send()
                 .await
         }
+        AiProvider::Ollama => {
+            let messages = if sys_trimmed.is_empty() {
+                json!([{ "role": "user", "content": user_prompt }])
+            } else {
+                json!([
+                    { "role": "system", "content": sys_trimmed },
+                    { "role": "user", "content": user_prompt }
+                ])
+            };
+            let body = build_ollama_chat_body(&model, messages, json_schema, ollama_temperature);
+            client.post(OLLAMA_CHAT_URL).json(&body).send().await
+        }
     }
-    .map_err(|e| format_reqwest_error(ai.provider, e, api_key))?;
+    .map_err(|e| format_reqwest_error(ai.provider, e, api_key, language))?;
 
     let status = resp.status();
     let body_text = resp
         .text()
         .await
-        .map_err(|e| format_reqwest_error(ai.provider, e, api_key))?;
+        .map_err(|e| format_reqwest_error(ai.provider, e, api_key, language))?;
 
     if !status.is_success() {
-        return Err(format_http_error(
+        return Err(format_http_error_localized(
             ai.provider,
             &model,
             status,
             &body_text,
             api_key,
+            language,
         ));
     }
 
@@ -651,6 +1059,13 @@ async fn send_prompt(
         .and_then(Value::as_str)
         .or_else(|| data.pointer("/error").and_then(Value::as_str))
     {
+        if ai.provider == AiProvider::Ollama && err_msg.to_lowercase().contains("not found") {
+            return Err(if is_indonesian(language) {
+                format!("Model Ollama '{model}' belum tersedia. Unduh dulu dengan: ollama pull {model}")
+            } else {
+                format!("Ollama model '{model}' was not found. Pull it first with: ollama pull {model}")
+            });
+        }
         let clean = redact_and_clean(err_msg, api_key);
         if !clean.is_empty() {
             return Err(format!("{name} error: {clean}"));
@@ -664,6 +1079,7 @@ async fn send_prompt(
         AiProvider::Groq | AiProvider::Openrouter => data
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str),
+        AiProvider::Ollama => data.pointer("/message/content").and_then(Value::as_str),
     };
 
     if let Some(reply) = text {
@@ -680,7 +1096,11 @@ async fn send_prompt(
         }
     }
 
-    Err(format!("{name} returned an empty message payload."))
+    Err(if is_indonesian(language) {
+        format!("{name} mengembalikan pesan kosong.")
+    } else {
+        format!("{name} returned an empty message payload.")
+    })
 }
 
 pub async fn request_chat_reply(
@@ -691,7 +1111,7 @@ pub async fn request_chat_reply(
     user_message: &str,
 ) -> Result<String, String> {
     let api_key = ai.api_key.trim();
-    if api_key.is_empty() {
+    if ai.provider != AiProvider::Ollama && api_key.is_empty() {
         return Err(if is_indonesian(language) {
             "API key belum diatur. Tambahkan di Pengaturan untuk mengobrol dengan AI.".to_string()
         } else {
@@ -699,28 +1119,13 @@ pub async fn request_chat_reply(
         });
     }
     let model = resolved_model(ai);
-    let client = build_client()?;
+    let client = build_client(ai.provider)?;
     let name = provider_name(ai.provider);
-
-    let traces_brief: Vec<String> = today_traces
-        .iter()
-        .take(8)
-        .map(|t| format!("- {}", t.content.chars().take(140).collect::<String>()))
-        .collect();
-
-    let lang_instruction = if is_indonesian(language) {
-        "Respond strictly in natural Indonesian (Bahasa Indonesia) for all summaries, tags/feedback, and chat replies, while keeping JSON keys strictly in English."
-    } else {
-        "Always respond in the same language the user writes in (defaulting to English if unclear)."
-    };
-
-    let mut system_prompt = format!(
-        "You are a calm, grounded, concise reflective companion inside Just Trace, a personal daily logbook. Reply in 2 to 4 short sentences max. {lang_instruction} Never use em dashes or flattery."
-    );
-    if !traces_brief.is_empty() {
-        system_prompt.push_str("\n\nBrief context from the user's traces logged today:\n");
-        system_prompt.push_str(&traces_brief.join("\n"));
-    }
+    let now = Local::now();
+    let now_context = format_local_datetime(now, language);
+    let now_time = now.format("%H:%M").to_string();
+    let system_prompt = build_chat_system_prompt(ai, language, today_traces, &now_context);
+    let timed_user_message = format!("[{now_time}] {user_message}");
 
     // Keep sliding window to the last 10 messages so BYOK token usage stays fast and lean.
     let window_start = history.len().saturating_sub(10);
@@ -736,12 +1141,12 @@ pub async fn request_chat_reply(
                 let role = if m.role == "assistant" { "model" } else { "user" };
                 contents.push(json!({
                     "role": role,
-                    "parts": [{ "text": m.content }]
+                    "parts": [{ "text": format_chat_with_time(&m.timestamp, &m.content) }]
                 }));
             }
             contents.push(json!({
                 "role": "user",
-                "parts": [{ "text": user_message }]
+                "parts": [{ "text": timed_user_message }]
             }));
             let body = json!({
                 "system_instruction": { "parts": [{ "text": system_prompt }] },
@@ -759,9 +1164,12 @@ pub async fn request_chat_reply(
             let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
             for m in recent {
                 let role = if m.role == "assistant" { "assistant" } else { "user" };
-                messages.push(json!({ "role": role, "content": m.content }));
+                messages.push(json!({
+                    "role": role,
+                    "content": format_chat_with_time(&m.timestamp, &m.content)
+                }));
             }
-            messages.push(json!({ "role": "user", "content": user_message }));
+            messages.push(json!({ "role": "user", "content": timed_user_message }));
             let body = json!({
                 "model": model,
                 "messages": messages,
@@ -778,9 +1186,12 @@ pub async fn request_chat_reply(
             let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
             for m in recent {
                 let role = if m.role == "assistant" { "assistant" } else { "user" };
-                messages.push(json!({ "role": role, "content": m.content }));
+                messages.push(json!({
+                    "role": role,
+                    "content": format_chat_with_time(&m.timestamp, &m.content)
+                }));
             }
-            messages.push(json!({ "role": "user", "content": user_message }));
+            messages.push(json!({ "role": "user", "content": timed_user_message }));
             let body = json!({
                 "model": model,
                 "messages": messages,
@@ -795,16 +1206,36 @@ pub async fn request_chat_reply(
                 .send()
                 .await
         }
+        AiProvider::Ollama => {
+            let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
+            for m in recent {
+                let role = if m.role == "assistant" { "assistant" } else { "user" };
+                messages.push(json!({
+                    "role": role,
+                    "content": format_chat_with_time(&m.timestamp, &m.content)
+                }));
+            }
+            messages.push(json!({ "role": "user", "content": timed_user_message }));
+            let body = build_ollama_chat_body(&model, json!(messages), None, None);
+            client.post(OLLAMA_CHAT_URL).json(&body).send().await
+        }
     }
-    .map_err(|e| format_reqwest_error(ai.provider, e, api_key))?;
+    .map_err(|e| format_reqwest_error(ai.provider, e, api_key, language))?;
 
     let status = resp.status();
     let body_text = resp
         .text()
         .await
-        .map_err(|e| format_reqwest_error(ai.provider, e, api_key))?;
+        .map_err(|e| format_reqwest_error(ai.provider, e, api_key, language))?;
     if !status.is_success() {
-        return Err(format_http_error(ai.provider, &model, status, &body_text, api_key));
+        return Err(format_http_error_localized(
+            ai.provider,
+            &model,
+            status,
+            &body_text,
+            api_key,
+            language,
+        ));
     }
 
     let data: Value = serde_json::from_str(&body_text).map_err(|e| {
@@ -819,6 +1250,13 @@ pub async fn request_chat_reply(
         .and_then(Value::as_str)
         .or_else(|| data.pointer("/error").and_then(Value::as_str))
     {
+        if ai.provider == AiProvider::Ollama && err_msg.to_lowercase().contains("not found") {
+            return Err(if is_indonesian(language) {
+                format!("Model Ollama '{model}' belum tersedia. Unduh dulu dengan: ollama pull {model}")
+            } else {
+                format!("Ollama model '{model}' was not found. Pull it first with: ollama pull {model}")
+            });
+        }
         let clean = redact_and_clean(err_msg, api_key);
         if !clean.is_empty() {
             return Err(format!("{name} error: {clean}"));
@@ -832,12 +1270,19 @@ pub async fn request_chat_reply(
         AiProvider::Groq | AiProvider::Openrouter => data
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str),
+        AiProvider::Ollama => data.pointer("/message/content").and_then(Value::as_str),
     };
 
     let reply = text
         .map(strip_em_dashes)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("{name} returned an empty chat reply."))?;
+        .ok_or_else(|| {
+            if is_indonesian(language) {
+                format!("{name} mengembalikan balasan obrolan kosong.")
+            } else {
+                format!("{name} returned an empty chat reply.")
+            }
+        })?;
     Ok(reply)
 }
 
@@ -848,90 +1293,20 @@ pub async fn request_daily_audit(
     today_traces: &[TraceEntry],
     today_chat: &[ChatMessage],
 ) -> Result<DailyAudit, String> {
-    let lang_instruction = if is_indonesian(language) {
-        "Respond strictly in natural Indonesian (Bahasa Indonesia) for all summaries, tags/feedback, and chat replies, while keeping JSON keys strictly in English. Keep enum values (label, mood) strictly in English."
-    } else {
-        "Write the summary in the same language the user wrote in (defaulting to English if unclear), while keeping all JSON keys and enum values (label, mood) strictly in English."
-    };
-    let system_prompt = format!(
-        "You are a concise, objective daily log auditor. Infer the day's score, mood, tags, and summary from the user's template check-in answers, free-form traces, and/or /chat conversation. Return ONLY valid JSON matching this exact schema: {{\"level\": 1 | 2 | 3, \"label\": \"Low\" | \"Medium\" | \"Optimal\", \"summary\": \"1-2 objective sentences without em dashes.\", \"tags\": [\"#build\"], \"mood\": \"Focused\" | \"Flow\" | \"Chill\" | \"Tired\"}}. Level rubric: 1=Low (minimal output, poor rest or rough day), 2=Medium (solid steady effort), 3=Optimal (clear progress and good recovery/consistency). {lang_instruction} Never use em dashes or flattery."
-    );
+    let now_context = current_local_datetime_context(language);
+    let (system_prompt, user_prompt) =
+        build_daily_audit_prompts(language, answers, today_traces, today_chat, &now_context);
 
-    let mut template_lines = Vec::new();
-    if !answers.responses.is_empty() {
-        for pair in &answers.responses {
-            let q = pair.question.trim();
-            let a = pair.answer.trim();
-            if !q.is_empty() && !a.is_empty() {
-                template_lines.push(format!("- {q}: {a}"));
-            }
-        }
-    } else {
-        if !answers.overall_vibe.trim().is_empty() {
-            template_lines.push(format!("- Overall day: {}", answers.overall_vibe.trim()));
-        }
-        if !answers.sleep.trim().is_empty() {
-            template_lines.push(format!("- Sleep: {}", answers.sleep.trim()));
-        }
-        if !answers.nutrition.trim().is_empty() {
-            template_lines.push(format!("- Meals: {}", answers.nutrition.trim()));
-        }
-        if !answers.accomplished.trim().is_empty() {
-            template_lines.push(format!("- Worked on: {}", answers.accomplished.trim()));
-        }
-        if !answers.highlight_or_blocker.trim().is_empty() {
-            template_lines.push(format!(
-                "- Highlight or blocker: {}",
-                answers.highlight_or_blocker.trim()
-            ));
-        }
-    }
-
-    let traces_context: Vec<String> = today_traces
-        .iter()
-        .take(15)
-        .map(|t| {
-            let short: String = t.content.chars().take(200).collect();
-            let pin = if t.highlighted { " [pinned]" } else { "" };
-            if t.tags.is_empty() {
-                format!("- {short}{pin}")
-            } else {
-                format!("- {short} [{}]{pin}", t.tags.join(" "))
-            }
-        })
-        .collect();
-
-    let chat_context: Vec<String> = today_chat
-        .iter()
-        .take(20)
-        .map(|m| {
-            let role = if m.role == "assistant" { "AI" } else { "User" };
-            let short: String = m.content.chars().take(200).collect();
-            format!("- {role}: {short}")
-        })
-        .collect();
-
-    let user_prompt = format!(
-        "Daily template answers:\n{}\n\nFree-form traces today:\n{}\n\nToday's /chat conversation:\n{}",
-        if template_lines.is_empty() {
-            "(none provided)".to_string()
-        } else {
-            template_lines.join("\n")
-        },
-        if traces_context.is_empty() {
-            "(none)".to_string()
-        } else {
-            traces_context.join("\n")
-        },
-        if chat_context.is_empty() {
-            "(none)".to_string()
-        } else {
-            chat_context.join("\n")
-        }
-    );
-
-    let raw = send_prompt(ai, &system_prompt, &user_prompt, true).await?;
-    parse_daily_audit_json(&raw, ai.provider, answers.clone())
+    let raw = send_prompt(
+        ai,
+        language,
+        &system_prompt,
+        &user_prompt,
+        Some(daily_audit_json_schema()),
+        Some(0.0),
+    )
+    .await?;
+    parse_daily_audit_json_localized(&raw, ai.provider, answers.clone(), language)
 }
 
 pub async fn request_annual_recap(
@@ -984,12 +1359,20 @@ pub async fn request_annual_recap(
         cycle_label, cycle.start_date, cycle.end_date, dates.len(), total_traces, early, late
     );
 
-    let raw = send_prompt(ai, &system_prompt, &user_prompt, true).await?;
-    parse_recap_json(&raw, &cycle.cycle_id)
+    let raw = send_prompt(
+        ai,
+        language,
+        &system_prompt,
+        &user_prompt,
+        Some(annual_recap_json_schema()),
+        None,
+    )
+    .await?;
+    parse_recap_json_localized(&raw, &cycle.cycle_id, language)
 }
 
 pub async fn test_provider_connection(ai: &AiConfig) -> Result<String, String> {
-    let _ = send_prompt(ai, "", "Reply with OK.", false).await?;
+    let _ = send_prompt(ai, None, "", "Reply with OK.", None, None).await?;
     Ok(format!(
         "Connected to {} ({}).",
         provider_name(ai.provider),
@@ -1175,5 +1558,132 @@ mod tests {
         let audit_id =
             build_offline_audit(&CheckInAnswers::default(), &[], &chat, None, None, Some("id"));
         assert!(audit_id.summary.contains("Audit offline dari 1 catatan obrolan"));
+    }
+
+    #[test]
+    fn ollama_provider_config_payload_and_errors() {
+        let cfg = AiConfig {
+            provider: AiProvider::Ollama,
+            api_key: String::new(),
+            model: String::new(),
+        };
+        assert_eq!(serde_json::to_string(&cfg.provider).unwrap(), "\"ollama\"");
+        assert_eq!(resolved_model(&cfg), "qwen3.5:4b");
+        assert!(is_provider_configured(&cfg));
+        assert_eq!(client_timeout_secs(AiProvider::Ollama), 90);
+        assert_eq!(client_timeout_secs(AiProvider::Gemini), 25);
+
+        let body = build_ollama_chat_body(
+            "qwen3.5:4b",
+            json!([{ "role": "user", "content": "hi" }]),
+            Some(daily_audit_json_schema()),
+            None,
+        );
+        assert_eq!(body["stream"], false);
+        assert_eq!(body["think"], false);
+        assert_eq!(body["options"]["num_ctx"], 4096);
+        assert_eq!(
+            body["format"]["required"],
+            json!(["level", "label", "summary", "tags", "mood"])
+        );
+
+        let recap_body = build_ollama_chat_body(
+            "qwen3.5:4b",
+            json!([{ "role": "user", "content": "recap" }]),
+            Some(annual_recap_json_schema()),
+            None,
+        );
+        assert_eq!(
+            recap_body["format"]["required"],
+            json!(["growthComparison", "personaTitle", "closingNote"])
+        );
+
+        let not_found_body = r#"{"error":"model 'qwen3.5:4b' not found, try pulling it first"}"#;
+        let err_en = format_http_error_localized(
+            AiProvider::Ollama,
+            "qwen3.5:4b",
+            reqwest::StatusCode::NOT_FOUND,
+            not_found_body,
+            "",
+            Some("en"),
+        );
+        assert!(err_en.contains("ollama pull qwen3.5:4b"));
+        let err_id = format_http_error_localized(
+            AiProvider::Ollama,
+            "qwen3.5:4b",
+            reqwest::StatusCode::NOT_FOUND,
+            not_found_body,
+            "",
+            Some("id"),
+        );
+        assert!(err_id.contains("belum tersedia"));
+        assert!(err_id.contains("ollama pull qwen3.5:4b"));
+    }
+
+    #[test]
+    fn prompts_include_datetime_entry_times_grounding_and_audit_temp_zero() {
+        let cfg = AiConfig {
+            provider: AiProvider::Ollama,
+            api_key: String::new(),
+            model: "qwen3.5:4b".to_string(),
+        };
+        let trace_time = "2026-12-27T09:15:00+07:00";
+        let chat_time = "2026-12-27T17:40:00+07:00";
+        let expected_trace_hhmm = format_entry_time(trace_time);
+        let expected_chat_hhmm = format_entry_time(chat_time);
+        assert!(!expected_trace_hhmm.is_empty());
+        assert!(!expected_chat_hhmm.is_empty());
+
+        let traces = vec![TraceEntry {
+            id: "t1".to_string(),
+            content: "Review modul storage".to_string(),
+            created_at: trace_time.to_string(),
+            updated_at: trace_time.to_string(),
+            mood: None,
+            tags: vec!["#build".to_string()],
+            highlighted: false,
+            attachments: vec![],
+        }];
+        let chats = vec![ChatMessage {
+            id: "c1".to_string(),
+            role: "user".to_string(),
+            content: "Halo, model apa ini?".to_string(),
+            timestamp: chat_time.to_string(),
+        }];
+
+        let chat_sys = build_chat_system_prompt(&cfg, Some("id"), &traces, "Minggu, 2026-12-27 17:52");
+        assert!(chat_sys.contains("Minggu, 2026-12-27 17:52"));
+        assert!(chat_sys.contains("Ollama (qwen3.5:4b)"));
+        assert!(chat_sys.contains(&format!("[{expected_trace_hhmm}] Review modul storage")));
+        assert!(chat_sys.contains("one concise clarifying question"));
+        assert!(chat_sys.contains("Never fabricate facts"));
+        assert!(format_chat_with_time(chat_time, "Halo")
+            .starts_with(&format!("[{expected_chat_hhmm}] ")));
+
+        let (audit_sys, audit_user) = build_daily_audit_prompts(
+            Some("id"),
+            &CheckInAnswers::default(),
+            &traces,
+            &chats,
+            "Minggu, 2026-12-27 17:52",
+        );
+        assert!(audit_sys.contains("Minggu, 2026-12-27 17:52"));
+        assert!(audit_sys.contains("information is limited"));
+        assert!(audit_user.contains("Minggu, 2026-12-27 17:52"));
+        assert!(audit_user.contains(&format!("[{expected_trace_hhmm}] Review modul storage")));
+        assert!(audit_user.contains(&format!("[{expected_chat_hhmm}] User: Halo, model apa ini?")));
+
+        let audit_body = build_ollama_chat_body(
+            "qwen3.5:4b",
+            json!([{ "role": "user", "content": "audit" }]),
+            Some(daily_audit_json_schema()),
+            Some(0.0),
+        );
+        assert_eq!(audit_body["options"]["num_ctx"], 4096);
+        assert_eq!(audit_body["options"]["temperature"], 0);
+
+        let err_id = parse_daily_audit_json_localized("not json", AiProvider::Ollama, CheckInAnswers::default(), Some("id"))
+            .unwrap_err();
+        assert!(err_id.contains("tidak dapat dibaca"));
     }
 }

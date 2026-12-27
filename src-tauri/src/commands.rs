@@ -1,6 +1,6 @@
 use crate::ai::{
-    build_offline_audit, build_offline_recap, request_annual_recap, request_chat_reply,
-    request_daily_audit, test_provider_connection,
+    build_offline_audit, build_offline_recap, is_provider_configured, request_annual_recap,
+    request_chat_reply, request_daily_audit, test_provider_connection,
 };
 use crate::models::{
     AddTraceInput, AiConfig, AttachmentRef, BootstrapPayload, ChatMessage, DailyAuditOutcome,
@@ -9,10 +9,11 @@ use crate::models::{
     SCHEMA_VERSION,
 };
 use crate::storage::{
-    ensure_dirs, ensure_launch_unlocked, ensure_today, is_valid_month_day, load_config,
-    load_or_init_cycle, load_year_days, local_today_naive, local_today_str,
-    read_image_as_data_url, remove_attachment_if_exists, save_config_file, save_cycle_file,
-    save_image_bytes, validate_relative_attachment_path, StorageLock,
+    ensure_dirs, ensure_launch_unlocked, ensure_today_localized, is_id_language,
+    is_valid_month_day, load_config, load_or_init_cycle, load_year_days, local_today_naive,
+    local_today_str, localized_msg, read_image_as_data_url, remove_attachment_if_exists,
+    save_config_file, save_cycle_file, save_image_bytes_localized,
+    validate_relative_attachment_path, StorageLock,
 };
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -59,6 +60,11 @@ fn normalize_tags(raw: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+fn app_language_hint(app: &AppHandle) -> Option<String> {
+    let base = app_data_path(app).ok()?;
+    load_config(&base).ok().and_then(|c| c.language)
 }
 
 fn validate_cycle_id(cycle_id: &str) -> Result<(), String> {
@@ -132,12 +138,23 @@ pub fn save_config(
     mut config: UserConfig,
 ) -> Result<BootstrapPayload, String> {
     let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
+    let lang = config.language.as_deref();
     let handle = config.handle.trim().to_string();
     if handle.is_empty() || handle.chars().count() > 40 {
-        return Err("Handle must be between 1 and 40 characters.".to_string());
+        return Err(localized_msg(
+            lang,
+            "Handle must be between 1 and 40 characters.",
+            "Nama harus terdiri dari 1 hingga 40 karakter.",
+        )
+        .to_string());
     }
     if !is_valid_month_day(config.cycle_start_month, config.cycle_start_day) {
-        return Err("Choose a valid cycle start month and day.".to_string());
+        return Err(localized_msg(
+            lang,
+            "Choose a valid cycle start month and day.",
+            "Pilih bulan dan tanggal mulai siklus yang valid.",
+        )
+        .to_string());
     }
 
     config.schema_version = SCHEMA_VERSION;
@@ -146,7 +163,12 @@ pub fn save_config(
     config.ai.model = config.ai.model.trim().to_string();
 
     if config.template_questions.len() > 20 {
-        return Err("Template can have at most 20 questions.".to_string());
+        return Err(localized_msg(
+            lang,
+            "Template can have at most 20 questions.",
+            "Template maksimal memiliki 20 pertanyaan.",
+        )
+        .to_string());
     }
     for q in &mut config.template_questions {
         q.id = q.id.trim().to_string();
@@ -155,24 +177,48 @@ pub fn save_config(
         }
         q.prompt = q.prompt.trim().to_string();
         if q.prompt.is_empty() {
-            return Err("Each template question must have a non-empty prompt.".to_string());
+            return Err(localized_msg(
+                lang,
+                "Each template question must have a non-empty prompt.",
+                "Setiap pertanyaan template harus memiliki isi.",
+            )
+            .to_string());
         }
         if q.kind != "choice" && q.kind != "text" {
-            return Err("Template question type must be 'choice' or 'text'.".to_string());
+            return Err(localized_msg(
+                lang,
+                "Template question type must be 'choice' or 'text'.",
+                "Tipe pertanyaan template harus 'choice' atau 'text'.",
+            )
+            .to_string());
         }
         if q.kind == "choice" {
-            let opts = q
-                .options
-                .as_mut()
-                .ok_or_else(|| "Choice questions require options.".to_string())?;
+            let opts = q.options.as_mut().ok_or_else(|| {
+                localized_msg(
+                    lang,
+                    "Choice questions require options.",
+                    "Pertanyaan pilihan membutuhkan opsi.",
+                )
+                .to_string()
+            })?;
             if opts.is_empty() || opts.len() > 3 {
-                return Err("Choice questions must have between 1 and 3 options.".to_string());
+                return Err(localized_msg(
+                    lang,
+                    "Choice questions must have between 1 and 3 options.",
+                    "Pertanyaan pilihan harus memiliki 1 hingga 3 opsi.",
+                )
+                .to_string());
             }
             for opt in opts.iter_mut() {
                 opt.key = opt.key.trim().to_uppercase();
                 opt.label = opt.label.trim().to_string();
                 if opt.label.is_empty() {
-                    return Err("Choice option labels cannot be empty.".to_string());
+                    return Err(localized_msg(
+                        lang,
+                        "Choice option labels cannot be empty.",
+                        "Label opsi pilihan tidak boleh kosong.",
+                    )
+                    .to_string());
                 }
                 if !(1..=3).contains(&opt.score) {
                     opt.score = 2;
@@ -216,26 +262,41 @@ pub fn add_trace(
     input: AddTraceInput,
 ) -> Result<DayRecord, String> {
     let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
-    let today = ensure_today(&input.date)?;
+    let base = app_data_path(&app)?;
+    let config = load_config(&base)?;
+    let lang = config.language.as_deref();
+    let today = ensure_today_localized(&input.date, lang)?;
+    ensure_launch_unlocked(&today, lang)?;
     let content = input.content.trim().to_string();
     if content.is_empty() && input.attachments.is_empty() {
-        return Err("Write a note or attach an image before saving.".to_string());
+        return Err(localized_msg(
+            lang,
+            "Write a note or attach an image before saving.",
+            "Tulis catatan atau lampirkan gambar sebelum menyimpan.",
+        )
+        .to_string());
     }
     if content.chars().count() > MAX_TRACE_CHARS {
-        return Err(format!("Trace exceeds {MAX_TRACE_CHARS} characters."));
+        return Err(if is_id_language(lang) {
+            format!("Jejak melebihi batas {MAX_TRACE_CHARS} karakter.")
+        } else {
+            format!("Trace exceeds {MAX_TRACE_CHARS} characters.")
+        });
     }
 
     let expected_prefix = format!("{today}/");
     for att in &input.attachments {
         validate_relative_attachment_path(&att.relative_path)?;
         if !att.relative_path.starts_with(&expected_prefix) {
-            return Err("Attachments must belong to today's folder.".to_string());
+            return Err(localized_msg(
+                lang,
+                "Attachments must belong to today's folder.",
+                "Lampiran harus berasal dari folder hari ini.",
+            )
+            .to_string());
         }
     }
 
-    let base = app_data_path(&app)?;
-    let config = load_config(&base)?;
-    ensure_launch_unlocked(&today, config.language.as_deref())?;
     let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
     let now_rfc = Local::now().to_rfc3339();
 
@@ -267,29 +328,45 @@ pub fn update_trace(
     input: UpdateTraceInput,
 ) -> Result<DayRecord, String> {
     let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
-    let today = ensure_today(&input.date)?;
-    let content = input.content.trim().to_string();
-    if content.chars().count() > MAX_TRACE_CHARS {
-        return Err(format!("Trace exceeds {MAX_TRACE_CHARS} characters."));
-    }
-
     let base = app_data_path(&app)?;
     let config = load_config(&base)?;
-    ensure_launch_unlocked(&today, config.language.as_deref())?;
+    let lang = config.language.as_deref();
+    let today = ensure_today_localized(&input.date, lang)?;
+    ensure_launch_unlocked(&today, lang)?;
+    let content = input.content.trim().to_string();
+    if content.chars().count() > MAX_TRACE_CHARS {
+        return Err(if is_id_language(lang) {
+            format!("Jejak melebihi batas {MAX_TRACE_CHARS} karakter.")
+        } else {
+            format!("Trace exceeds {MAX_TRACE_CHARS} characters.")
+        });
+    }
+
     let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
 
-    let day = cycle
-        .days
-        .get_mut(&today)
-        .ok_or_else(|| "No traces found for today.".to_string())?;
+    let day = cycle.days.get_mut(&today).ok_or_else(|| {
+        localized_msg(
+            lang,
+            "No traces found for today.",
+            "Belum ada jejak untuk hari ini.",
+        )
+        .to_string()
+    })?;
     let trace = day
         .traces
         .iter_mut()
         .find(|t| t.id == input.trace_id)
-        .ok_or_else(|| "Trace entry not found.".to_string())?;
+        .ok_or_else(|| {
+            localized_msg(lang, "Trace entry not found.", "Jejak tidak ditemukan.").to_string()
+        })?;
 
     if content.is_empty() && trace.attachments.is_empty() {
-        return Err("Trace cannot be empty without an image attachment.".to_string());
+        return Err(localized_msg(
+            lang,
+            "Trace cannot be empty without an image attachment.",
+            "Jejak tidak boleh kosong tanpa lampiran gambar.",
+        )
+        .to_string());
     }
 
     trace.content = content;
@@ -311,17 +388,17 @@ pub fn delete_trace(
     trace_id: String,
 ) -> Result<DayRecord, String> {
     let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
-    let today = ensure_today(&date)?;
-
     let base = app_data_path(&app)?;
     let config = load_config(&base)?;
-    ensure_launch_unlocked(&today, config.language.as_deref())?;
+    let lang = config.language.as_deref();
+    let today = ensure_today_localized(&date, lang)?;
+    ensure_launch_unlocked(&today, lang)?;
     let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
 
     let mut orphaned_paths = Vec::new();
     let result = if let Some(day) = cycle.days.get_mut(&today) {
         let Some(pos) = day.traces.iter().position(|t| t.id == trace_id) else {
-            return Err("Trace entry not found.".to_string());
+            return Err(localized_msg(lang, "Trace entry not found.", "Jejak tidak ditemukan.").to_string());
         };
         let removed = day.traces.remove(pos);
         let still_used: HashSet<String> = day
@@ -346,7 +423,12 @@ pub fn delete_trace(
             snapshot
         }
     } else {
-        return Err("No traces found for today.".to_string());
+        return Err(localized_msg(
+            lang,
+            "No traces found for today.",
+            "Belum ada jejak untuk hari ini.",
+        )
+        .to_string());
     };
 
     save_cycle_file(&base, &cycle)?;
@@ -364,16 +446,22 @@ pub fn set_manual_level(
     level: Option<u8>,
 ) -> Result<DayRecord, String> {
     let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
-    let today = ensure_today(&date)?;
+    let base = app_data_path(&app)?;
+    let config = load_config(&base)?;
+    let lang = config.language.as_deref();
+    let today = ensure_today_localized(&date, lang)?;
+    ensure_launch_unlocked(&today, lang)?;
     if let Some(val) = level {
         if !(1..=3).contains(&val) {
-            return Err("Manual level must be 1, 2, or 3.".to_string());
+            return Err(localized_msg(
+                lang,
+                "Manual level must be 1, 2, or 3.",
+                "Level manual harus bernilai 1, 2, atau 3.",
+            )
+            .to_string());
         }
     }
 
-    let base = app_data_path(&app)?;
-    let config = load_config(&base)?;
-    ensure_launch_unlocked(&today, config.language.as_deref())?;
     let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
 
     let day = cycle
@@ -404,14 +492,22 @@ pub fn save_image_attachment(
     input: SaveImageInput,
 ) -> Result<AttachmentRef, String> {
     let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
-    let today = ensure_today(&input.date)?;
-    let bytes = BASE64
-        .decode(input.data_base64.trim())
-        .map_err(|_| "Invalid base64 image payload.".to_string())?;
     let base = app_data_path(&app)?;
     let config = load_config(&base)?;
-    ensure_launch_unlocked(&today, config.language.as_deref())?;
-    let relative_path = save_image_bytes(&base, &today, &input.mime_type, &bytes)?;
+    let lang = config.language.as_deref();
+    let today = ensure_today_localized(&input.date, lang)?;
+    ensure_launch_unlocked(&today, lang)?;
+    let bytes = BASE64
+        .decode(input.data_base64.trim())
+        .map_err(|_| {
+            localized_msg(
+                lang,
+                "Invalid base64 image payload.",
+                "Data gambar base64 tidak valid.",
+            )
+            .to_string()
+        })?;
+    let relative_path = save_image_bytes_localized(&base, &today, &input.mime_type, &bytes, lang)?;
 
     Ok(AttachmentRef {
         id: Uuid::new_v4().to_string(),
@@ -435,7 +531,6 @@ pub async fn run_daily_audit(
     lock: State<'_, StorageLock>,
     input: RunDailyAuditInput,
 ) -> Result<DailyAuditOutcome, String> {
-    let today = ensure_today(&input.date)?;
     let any_response_text = input
         .answers
         .responses
@@ -453,28 +548,32 @@ pub async fn run_daily_audit(
         .any(|s| !s.trim().is_empty());
 
     // Snapshot config, today's traces, and chat history before releasing the mutex for async network I/O.
-    let (base, ai_cfg, language, existing_traces, existing_chat, existing_manual) = {
+    let (today, base, ai_cfg, language, existing_traces, existing_chat, existing_manual) = {
         let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
         let base = app_data_path(&app)?;
         let config = load_config(&base)?;
-        ensure_launch_unlocked(&today, config.language.as_deref())?;
+        let lang = config.language.as_deref();
+        let today = ensure_today_localized(&input.date, lang)?;
+        ensure_launch_unlocked(&today, lang)?;
         let cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
         let (traces, chat, manual) = cycle
             .days
             .get(&today)
             .map(|d| (d.traces.clone(), d.chat_messages.clone(), d.manual_level))
             .unwrap_or_default();
-        (base, config.ai, config.language, traces, chat, manual)
+        (today, base, config.ai, config.language, traces, chat, manual)
     };
 
     if !any_template_text && existing_traces.is_empty() && existing_chat.is_empty() {
-        return Err(
-            "Write at least one trace, send a /chat note, or complete /template before running an audit."
-                .to_string(),
-        );
+        return Err(localized_msg(
+            language.as_deref(),
+            "Write at least one trace, send a /chat note, or complete /template before running an audit.",
+            "Tulis setidaknya satu jejak, kirim catatan /chat, atau lengkapi /template sebelum menjalankan audit.",
+        )
+        .to_string());
     }
 
-    let (audit, warning) = if ai_cfg.api_key.trim().is_empty() {
+    let (audit, warning) = if !is_provider_configured(&ai_cfg) {
         (
             build_offline_audit(
                 &input.answers,
@@ -537,21 +636,32 @@ pub async fn send_chat_message(
     lock: State<'_, StorageLock>,
     input: SendChatMessageInput,
 ) -> Result<SendChatOutcome, String> {
-    let today = ensure_today(&input.date)?;
     let content = input.message.trim().to_string();
-    if content.is_empty() {
-        return Err("Write a message before sending.".to_string());
-    }
-    if content.chars().count() > 4_000 {
-        return Err("Chat message exceeds 4,000 characters.".to_string());
-    }
 
     // Persist the user's message immediately so it is never lost if offline or if the provider errors.
-    let (base, ai_cfg, language, traces, prior_history, day_after_user) = {
+    let (today, base, ai_cfg, language, traces, prior_history, day_after_user) = {
         let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
         let base = app_data_path(&app)?;
         let config = load_config(&base)?;
-        ensure_launch_unlocked(&today, config.language.as_deref())?;
+        let lang = config.language.as_deref();
+        let today = ensure_today_localized(&input.date, lang)?;
+        ensure_launch_unlocked(&today, lang)?;
+        if content.is_empty() {
+            return Err(localized_msg(
+                lang,
+                "Write a message before sending.",
+                "Tulis pesan sebelum mengirim.",
+            )
+            .to_string());
+        }
+        if content.chars().count() > 4_000 {
+            return Err(localized_msg(
+                lang,
+                "Chat message exceeds 4,000 characters.",
+                "Pesan obrolan melebihi 4.000 karakter.",
+            )
+            .to_string());
+        }
         let mut cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
         let day = cycle
             .days
@@ -567,10 +677,10 @@ pub async fn send_chat_message(
         });
         let snapshot = day.clone();
         save_cycle_file(&base, &cycle)?;
-        (base, config.ai, config.language, traces_snap, prior, snapshot)
+        (today, base, config.ai, config.language, traces_snap, prior, snapshot)
     };
 
-    if ai_cfg.api_key.trim().is_empty() {
+    if !is_provider_configured(&ai_cfg) {
         let warning = if matches!(language.as_deref().map(str::trim), Some("id")) {
             "API key belum diatur. Pesanmu tersimpan di catatan hari ini; tambahkan key di Pengaturan untuk mendapat balasan AI."
         } else {
@@ -642,7 +752,12 @@ pub async fn generate_annual_recap(
         ensure_launch_unlocked(&local_today_str(), config.language.as_deref())?;
         let cycle = load_or_init_cycle(&base, &config, local_today_naive())?;
         if cycle.cycle_id != cycle_id {
-            return Err("Requested cycle does not match the active cycle.".to_string());
+            return Err(localized_msg(
+                config.language.as_deref(),
+                "Requested cycle does not match the active cycle.",
+                "Siklus yang diminta tidak sesuai dengan siklus aktif.",
+            )
+            .to_string());
         }
         if !force_refresh {
             if let Some(cached) = cycle.recap.clone() {
@@ -655,7 +770,7 @@ pub async fn generate_annual_recap(
         (base, config.ai, config.language, cycle)
     };
 
-    let (recap, warning) = if ai_cfg.api_key.trim().is_empty() {
+    let (recap, warning) = if !is_provider_configured(&ai_cfg) {
         (build_offline_recap(&cycle), None)
     } else {
         match request_annual_recap(&ai_cfg, language.as_deref(), &cycle).await {
@@ -669,7 +784,12 @@ pub async fn generate_annual_recap(
         let config = load_config(&base)?;
         let mut fresh = load_or_init_cycle(&base, &config, local_today_naive())?;
         if fresh.cycle_id != cycle_id {
-            return Err("Active cycle changed before saving recap.".to_string());
+            return Err(localized_msg(
+                config.language.as_deref(),
+                "Active cycle changed before saving recap.",
+                "Siklus aktif berubah sebelum rekap disimpan.",
+            )
+            .to_string());
         }
         fresh.recap = Some(recap.clone());
         save_cycle_file(&base, &fresh)?;
@@ -694,15 +814,27 @@ pub fn save_recap_png(
     filename: String,
     data_base64: String,
 ) -> Result<SavePngOutcome, String> {
+    let lang = app_language_hint(&app);
+    let lang_ref = lang.as_deref();
     validate_png_filename(&filename)?;
     let bytes = BASE64
         .decode(data_base64.trim())
-        .map_err(|_| "Invalid base64 PNG data.".to_string())?;
+        .map_err(|_| localized_msg(lang_ref, "Invalid base64 PNG data.", "Data PNG base64 tidak valid.").to_string())?;
     if bytes.is_empty() || bytes.len() > MAX_PNG_BYTES {
-        return Err("Exported PNG size is invalid.".to_string());
+        return Err(localized_msg(
+            lang_ref,
+            "Exported PNG size is invalid.",
+            "Ukuran file PNG ekspor tidak valid.",
+        )
+        .to_string());
     }
     if bytes.len() < 8 || bytes[..8] != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
-        return Err("Export payload is not a valid PNG.".to_string());
+        return Err(localized_msg(
+            lang_ref,
+            "Export payload is not a valid PNG.",
+            "Data ekspor bukan file PNG yang valid.",
+        )
+        .to_string());
     }
 
     let target_dir = app

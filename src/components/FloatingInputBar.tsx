@@ -238,11 +238,11 @@ export function FloatingInputBar({
 
   async function ingestImageFile(file: File) {
     if (!ALLOWED_MIMES.has(file.type)) {
-      setError('Only PNG, JPEG, and WebP images are supported.');
+      setError(copy.errors.onlyPngJpegWebp);
       return;
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      setError('Image exceeds the 10 MB limit.');
+      setError(copy.errors.imageTooLarge);
       return;
     }
     setError(null);
@@ -261,7 +261,7 @@ export function FloatingInputBar({
       });
       setImages((prev) => [...prev, { ref, previewUrl: dataUrl }]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save pasted image.');
+      setError(err instanceof Error ? err.message : copy.errors.saveImageFailed);
     } finally {
       setUploading(false);
     }
@@ -343,7 +343,7 @@ export function FloatingInputBar({
 
     if (awaitingTextAnswer) {
       if (!trimmed && !textAnswerOptional) {
-        setError('Enter an answer for this question before continuing.');
+        setError(copy.errors.enterAnswer);
         return;
       }
       setContent('');
@@ -354,7 +354,7 @@ export function FloatingInputBar({
 
     if (chatMode) {
       if (!trimmed) {
-        setError('Write a message before sending.');
+        setError(copy.errors.writeMessage);
         return;
       }
       const prevContent = content;
@@ -364,13 +364,13 @@ export function FloatingInputBar({
         await onSendChat(trimmed);
       } catch (err) {
         setContent(prevContent);
-        setError(err instanceof Error ? err.message : 'Failed to send chat message.');
+        setError(err instanceof Error ? err.message : copy.errors.sendChatFailed);
       }
       return;
     }
 
     if (!trimmed && images.length === 0) {
-      setError('Write a note or paste an image before saving.');
+      setError(copy.errors.writeNoteOrImage);
       return;
     }
 
@@ -393,7 +393,7 @@ export function FloatingInputBar({
       setImages([]);
     } catch (err) {
       setContent(prevContent);
-      setError(err instanceof Error ? err.message : 'Failed to save trace.');
+      setError(err instanceof Error ? err.message : copy.errors.saveTraceFailed);
     } finally {
       setSubmitting(false);
     }

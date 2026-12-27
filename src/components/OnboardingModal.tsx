@@ -30,11 +30,11 @@ export function OnboardingModal({
     e.preventDefault();
     const cleanedHandle = handle.trim();
     if (!cleanedHandle) {
-      setError('Enter a name or handle to personalize your log.');
+      setError(copy.errors.enterHandle);
       return;
     }
     if (cleanedHandle.length > 40) {
-      setError('Handle must be 40 characters or fewer.');
+      setError(copy.errors.handleTooLong);
       return;
     }
 
@@ -49,7 +49,7 @@ export function OnboardingModal({
         cycleStartDay: 1,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save setup.');
+      setError(err instanceof Error ? err.message : copy.errors.saveSetupFailed);
       setSubmitting(false);
     }
   }

@@ -177,7 +177,7 @@ export function SettingsView({
   async function handleSaveTemplateQuestions(e: FormEvent) {
     e.preventDefault();
     if (questions.length === 0) {
-      setTemplateMsg({ kind: 'err', text: 'Keep at least 1 check-in question.' });
+      setTemplateMsg({ kind: 'err', text: copy.errors.keepOneQuestion });
       return;
     }
     const sanitized: TemplateQuestion[] = [];
@@ -186,7 +186,7 @@ export function SettingsView({
       const prompt = q.prompt.trim();
       if (!prompt) {
         setEditingQuestionId(q.id);
-        setTemplateMsg({ kind: 'err', text: `Question ${i + 1} needs a prompt.` });
+        setTemplateMsg({ kind: 'err', text: copy.errors.questionNeedsPrompt(i + 1) });
         return;
       }
       if (q.type === 'choice') {
@@ -198,7 +198,7 @@ export function SettingsView({
           setEditingQuestionId(q.id);
           setTemplateMsg({
             kind: 'err',
-            text: `Fill in all option labels for question ${i + 1}.`,
+            text: copy.errors.fillAllOptionLabels(i + 1),
           });
           return;
         }
@@ -230,12 +230,12 @@ export function SettingsView({
       setEditingQuestionId(null);
       setTemplateMsg({
         kind: 'ok',
-        text: `Saved ${sanitized.length} daily check-in ${sanitized.length === 1 ? 'question' : 'questions'} to config.json.`,
+        text: copy.errors.questionsSavedCount(sanitized.length),
       });
     } catch (err) {
       setTemplateMsg({
         kind: 'err',
-        text: extractErrorMessage(err, 'Failed to save check-in questions.'),
+        text: extractErrorMessage(err, copy.errors.saveQuestionsFailed),
       });
     } finally {
       setTemplateSaving(false);
@@ -251,7 +251,7 @@ export function SettingsView({
     e.preventDefault();
     const cleaned = handle.trim();
     if (!cleaned) {
-      setProfileMsg({ kind: 'err', text: 'Handle cannot be empty.' });
+      setProfileMsg({ kind: 'err', text: copy.errors.handleEmpty });
       return;
     }
     setProfileSaving(true);
@@ -263,40 +263,49 @@ export function SettingsView({
         cycleStartMonth,
         cycleStartDay: safeDay,
       });
-      setProfileMsg({ kind: 'ok', text: 'Profile and tracking cycle saved locally.' });
+      setProfileMsg({ kind: 'ok', text: copy.errors.profileSavedLocal });
     } catch (err) {
       setProfileMsg({
         kind: 'err',
-        text: extractErrorMessage(err, 'Failed to save profile.'),
+        text: extractErrorMessage(err, copy.errors.saveProfileFailed),
       });
     } finally {
       setProfileSaving(false);
     }
   }
 
+  const isOllama = provider === 'ollama';
+  const providerOptions: { value: AiProvider; label: string }[] = [
+    ...PROVIDER_OPTIONS,
+    { value: 'ollama', label: copy.settings.ollamaOption },
+  ];
+
   async function handleSaveAi(e: FormEvent) {
     e.preventDefault();
     setAiSaving(true);
     setAiMsg(null);
+    const savedKey = isOllama ? '' : apiKey.trim();
     try {
       await onSaveConfig({
         ...config,
         ai: {
           provider,
-          apiKey: apiKey.trim(),
+          apiKey: savedKey,
           model: model.trim() || DEFAULT_MODELS[provider],
         },
       });
       setAiMsg({
         kind: 'ok',
-        text: apiKey.trim()
-          ? 'AI settings saved locally in config.json.'
-          : 'API key cleared. Daily Audit will run offline.',
+        text: isOllama
+          ? copy.settings.ollamaSaved
+          : savedKey
+            ? copy.settings.aiSaved
+            : copy.settings.aiKeyCleared,
       });
     } catch (err) {
       setAiMsg({
         kind: 'err',
-        text: extractErrorMessage(err, 'Failed to save AI settings.'),
+        text: extractErrorMessage(err, copy.errors.saveAiFailed),
       });
     } finally {
       setAiSaving(false);
@@ -304,9 +313,9 @@ export function SettingsView({
   }
 
   async function handleTestConnection() {
-    const trimmedKey = apiKey.trim();
-    if (!trimmedKey) {
-      setAiMsg({ kind: 'err', text: 'Enter an API key before testing.' });
+    const trimmedKey = isOllama ? '' : apiKey.trim();
+    if (!isOllama && !trimmedKey) {
+      setAiMsg({ kind: 'err', text: copy.settings.enterKeyBeforeTest });
       return;
     }
     const trimmedModel = model.trim() || DEFAULT_MODELS[provider];
@@ -322,7 +331,7 @@ export function SettingsView({
     } catch (err) {
       setAiMsg({
         kind: 'err',
-        text: extractErrorMessage(err, 'Connection test failed.'),
+        text: extractErrorMessage(err, copy.errors.testConnectionFailed),
       });
     } finally {
       setAiTesting(false);
@@ -334,7 +343,7 @@ export function SettingsView({
     try {
       await openDataDir();
     } catch (err) {
-      setFolderErr(extractErrorMessage(err, 'Unable to open local data folder.'));
+      setFolderErr(extractErrorMessage(err, copy.errors.openFolderFailed));
     }
   }
 
@@ -553,7 +562,7 @@ export function SettingsView({
               htmlFor="settings-provider"
               className="mb-1 block text-xs font-medium text-[var(--color-ink-secondary)]"
             >
-              Provider
+              {copy.settings.providerLabel}
             </label>
             <select
               id="settings-provider"
@@ -562,10 +571,11 @@ export function SettingsView({
                 const next = e.target.value as AiProvider;
                 setProvider(next);
                 setModel(DEFAULT_MODELS[next]);
+                setAiMsg(null);
               }}
               className="jt-select w-full rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-card)] px-3 py-2 text-sm text-[var(--color-ink-primary)]"
             >
-              {PROVIDER_OPTIONS.map((opt) => (
+              {providerOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
                 </option>
@@ -578,7 +588,7 @@ export function SettingsView({
               htmlFor="settings-model"
               className="mb-1 block text-xs font-medium text-[var(--color-ink-secondary)]"
             >
-              Model ID
+              {copy.settings.modelLabel}
             </label>
             <input
               id="settings-model"
@@ -591,36 +601,42 @@ export function SettingsView({
           </div>
         </div>
 
-        <div className="mt-3">
-          <label
-            htmlFor="settings-api-key"
-            className="mb-1 block text-xs font-medium text-[var(--color-ink-secondary)]"
-          >
-            API key (leave blank for offline mode)
-          </label>
-          <div className="flex gap-2">
-            <input
-              id="settings-api-key"
-              type={showKey ? 'text' : 'password'}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="Paste your provider API key"
-              autoComplete="off"
-              spellCheck={false}
-              className="w-full rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-card)] px-3 py-2 text-sm text-[var(--color-ink-primary)] placeholder:text-[var(--color-ink-muted)]"
-            />
-            <button
-              type="button"
-              aria-pressed={showKey}
-              aria-label={showKey ? 'Hide API key' : 'Show API key'}
-              onClick={() => setShowKey((prev) => !prev)}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-card)] px-3 py-2 text-xs font-medium text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]"
+        {isOllama ? (
+          <p className="mt-3 rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-card)] px-3 py-2 text-xs text-[var(--color-ink-muted)]">
+            {copy.settings.ollamaLocalNote}
+          </p>
+        ) : (
+          <div className="mt-3">
+            <label
+              htmlFor="settings-api-key"
+              className="mb-1 block text-xs font-medium text-[var(--color-ink-secondary)]"
             >
-              {showKey ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />}
-              <span>{showKey ? copy.settings.hideKey : copy.settings.showKey}</span>
-            </button>
+              {copy.settings.apiKeyLabel}
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="settings-api-key"
+                type={showKey ? 'text' : 'password'}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={copy.settings.apiKeyPlaceholder}
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-card)] px-3 py-2 text-sm text-[var(--color-ink-primary)] placeholder:text-[var(--color-ink-muted)]"
+              />
+              <button
+                type="button"
+                aria-pressed={showKey}
+                aria-label={showKey ? 'Hide API key' : 'Show API key'}
+                onClick={() => setShowKey((prev) => !prev)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-card)] px-3 py-2 text-xs font-medium text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]"
+              >
+                {showKey ? <EyeOffIcon size={15} /> : <EyeIcon size={15} />}
+                <span>{showKey ? copy.settings.hideKey : copy.settings.showKey}</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {aiMsg && (
           <p
@@ -637,7 +653,7 @@ export function SettingsView({
         )}
 
         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-          {apiKey.trim() && (
+          {!isOllama && apiKey.trim() && (
             <button
               type="button"
               onClick={() => {
@@ -646,7 +662,7 @@ export function SettingsView({
               }}
               className="rounded-[8px] border border-[var(--color-border-subtle)] px-3 py-1.5 text-xs text-[var(--color-ink-secondary)] hover:bg-[var(--color-card)]"
             >
-              Clear key
+              {copy.settings.clearKey}
             </button>
           )}
           <button

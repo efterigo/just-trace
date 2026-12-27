@@ -5,8 +5,9 @@ import {
   useRef,
   useState,
 } from 'react';
-import type {
-  AddTraceInput,
+import {
+  isAiConfigured,
+  type AddTraceInput,
   AnnualRecapCache,
   AppLanguage,
   AuditLevel,
@@ -391,7 +392,7 @@ export function App() {
         {
           id: pendingId,
           role: 'assistant',
-          text: payload.config.ai.apiKey.trim()
+          text: isAiConfigured(payload.config.ai)
             ? copy.chatStream.runningAudit
             : copy.chatStream.savingOfflineCheckin,
         },
@@ -512,7 +513,7 @@ export function App() {
           id: pendingId,
           role: 'assistant',
           kind: 'chat',
-          text: payload.config.ai.apiKey.trim()
+          text: isAiConfigured(payload.config.ai)
             ? copy.chatStream.thinking
             : copy.chatStream.savingChatMessage,
         },

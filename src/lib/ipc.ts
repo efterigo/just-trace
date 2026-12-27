@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
   SCHEMA_VERSION,
+  isAiConfigured,
   type AddTraceInput,
   type AiConfig,
   type AttachmentRef,
@@ -153,10 +154,23 @@ function savePreviewCycle(cycle: CycleData): void {
   localStorage.setItem(PREVIEW_CYCLE_PREFIX + cycle.cycleId, JSON.stringify(cycle));
 }
 
+function isPreviewId(): boolean {
+  return readPreviewConfig().language === 'id';
+}
+
+function previewMsg(en: string, id: string): string {
+  return isPreviewId() ? id : en;
+}
+
 function ensurePreviewToday(date: string): string {
   const today = getLocalTodayFallback();
   if (date !== today) {
-    throw new Error(`Past and future dates are locked. Changes are only allowed for today (${today}).`);
+    throw new Error(
+      previewMsg(
+        `Past and future dates are locked. Changes are only allowed for today (${today}).`,
+        `Tanggal lampau dan masa depan dikunci. Perubahan hanya diizinkan untuk hari ini (${today}).`
+      )
+    );
   }
   const config = readPreviewConfig();
   if (isDateLaunchLocked(today)) {
@@ -217,7 +231,7 @@ export async function saveConfig(config: UserConfig): Promise<BootstrapPayload> 
     schemaVersion: SCHEMA_VERSION,
     handle: config.handle.trim(),
   };
-  if (!trimmed.handle) throw new Error('Handle is required.');
+  if (!trimmed.handle) throw new Error(previewMsg('Handle is required.', 'Nama tidak boleh kosong.'));
   localStorage.setItem(PREVIEW_CONFIG_KEY, JSON.stringify(trimmed));
   const cycle = readOrInitPreviewCycle(trimmed, today);
   savePreviewCycle(cycle);
@@ -234,7 +248,12 @@ export async function addTrace(input: AddTraceInput): Promise<DayRecord> {
   const today = ensurePreviewToday(input.date);
   const content = input.content.trim();
   if (!content && input.attachments.length === 0) {
-    throw new Error('Write a note or attach an image before saving.');
+    throw new Error(
+      previewMsg(
+        'Write a note or attach an image before saving.',
+        'Tulis catatan atau lampirkan gambar sebelum menyimpan.'
+      )
+    );
   }
   const config = readPreviewConfig();
   const cycle = readOrInitPreviewCycle(config, today);
@@ -261,9 +280,9 @@ export async function updateTrace(input: UpdateTraceInput): Promise<DayRecord> {
   const config = readPreviewConfig();
   const cycle = readOrInitPreviewCycle(config, today);
   const day = cycle.days[today];
-  if (!day) throw new Error('No traces found for today.');
+  if (!day) throw new Error(previewMsg('No traces found for today.', 'Belum ada jejak untuk hari ini.'));
   const target = day.traces.find((t) => t.id === input.traceId);
-  if (!target) throw new Error('Trace entry not found.');
+  if (!target) throw new Error(previewMsg('Trace entry not found.', 'Jejak tidak ditemukan.'));
   target.content = input.content.trim();
   target.mood = input.mood;
   target.tags = Array.from(new Set(input.tags));
@@ -279,7 +298,7 @@ export async function deleteTrace(date: string, traceId: string): Promise<DayRec
   const config = readPreviewConfig();
   const cycle = readOrInitPreviewCycle(config, today);
   const day = cycle.days[today];
-  if (!day) throw new Error('No traces found for today.');
+  if (!day) throw new Error(previewMsg('No traces found for today.', 'Belum ada jejak untuk hari ini.'));
   day.traces = day.traces.filter((t) => t.id !== traceId);
   if (day.traces.length === 0 && !day.manualLevel && !day.audit) {
     delete cycle.days[today];
@@ -330,13 +349,25 @@ export async function saveImageAttachment(input: SaveImageInput): Promise<Attach
 export async function readImageDataUrl(relativePath: string): Promise<string> {
   if (isTauri()) return invokeTauri<string>('read_image_data_url', { relativePath });
   const data = localStorage.getItem(PREVIEW_IMG_PREFIX + relativePath);
-  if (!data) throw new Error('Image attachment not found in browser preview storage.');
+  if (!data) {
+    throw new Error(
+      previewMsg(
+        'Image attachment not found in browser preview storage.',
+        'Lampiran gambar tidak ditemukan di penyimpanan pratinjau browser.'
+      )
+    );
+  }
   return data;
 }
 
 export async function openDataDir(): Promise<void> {
   if (isTauri()) return invokeTauri<void>('open_data_dir');
-  throw new Error('Opening the local folder is available in the Windows desktop app.');
+  throw new Error(
+    previewMsg(
+      'Opening the local folder is available in the Windows desktop app.',
+      'Membuka folder lokal tersedia di aplikasi desktop Windows.'
+    )
+  );
 }
 
 export async function runDailyAudit(input: RunDailyAuditInput): Promise<DailyAuditOutcome> {
@@ -360,7 +391,12 @@ export async function runDailyAudit(input: RunDailyAuditInput): Promise<DailyAud
     (m) => m.role === 'user' && m.content.trim().length > 0
   );
   if (!hasTemplateText && day.traces.length === 0 && userChatMsgs.length === 0) {
-    throw new Error('Write at least one trace, send a /chat note, or complete /template before running an audit.');
+    throw new Error(
+      previewMsg(
+        'Write at least one trace, send a /chat note, or complete /template before running an audit.',
+        'Tulis setidaknya satu jejak, kirim catatan /chat, atau lengkapi /template sebelum menjalankan audit.'
+      )
+    );
   }
   const scoredResponses = responsePairs
     .map((r) => r.score)
@@ -443,7 +479,7 @@ export async function runDailyAudit(input: RunDailyAuditInput): Promise<DailyAud
         : `${summary} Chat note: ${latest}.`;
     }
   }
-  const warning = config.ai.apiKey.trim()
+  const warning = isAiConfigured(config.ai)
     ? 'Live AI requests run inside the Windows desktop app. Your check-in was saved offline for preview.'
     : undefined;
   day.audit = {
@@ -465,7 +501,7 @@ export async function sendChatMessage(input: SendChatMessageInput): Promise<Send
   if (isTauri()) return invokeTauri<SendChatOutcome>('send_chat_message', { input });
   const today = ensurePreviewToday(input.date);
   const content = input.message.trim();
-  if (!content) throw new Error('Write a message before sending.');
+  if (!content) throw new Error(previewMsg('Write a message before sending.', 'Tulis pesan sebelum mengirim.'));
   const config = readPreviewConfig();
   const cycle = readOrInitPreviewCycle(config, today);
   const day = cycle.days[today] ?? { date: today, traces: [] };
@@ -481,9 +517,15 @@ export async function sendChatMessage(input: SendChatMessageInput): Promise<Send
   cycle.days[today] = day;
   savePreviewCycle(cycle);
 
-  const warning = config.ai.apiKey.trim()
-    ? 'Live AI chat replies run inside the Windows desktop app. Your message was saved to today.'
-    : 'No API key configured. Your message was saved to today; add a key in Settings to get AI replies.';
+  const warning = isAiConfigured(config.ai)
+    ? previewMsg(
+        'Live AI chat replies run inside the Windows desktop app. Your message was saved to today.',
+        'Balasan obrolan AI aktif berjalan di aplikasi desktop Windows. Pesanmu tersimpan untuk hari ini.'
+      )
+    : previewMsg(
+        'No API key configured. Your message was saved to today; add a key in Settings to get AI replies.',
+        'API key belum diatur. Pesanmu tersimpan untuk hari ini; tambahkan key di Pengaturan untuk mendapat balasan AI.'
+      );
   return { day, warning };
 }
 
@@ -523,7 +565,12 @@ export async function testAiConnection(input: AiConfig): Promise<string> {
     model: input.model.trim(),
   };
   if (isTauri()) return invokeTauri<string>('test_ai_connection', { input: cleaned });
-  throw new Error('Connection testing runs directly from the Rust backend in the Windows desktop app.');
+  throw new Error(
+    previewMsg(
+      'Connection testing runs directly from the Rust backend in the Windows desktop app.',
+      'Pengujian koneksi berjalan langsung dari backend Rust di aplikasi desktop Windows.'
+    )
+  );
 }
 
 export async function saveRecapPng(

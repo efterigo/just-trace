@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_MODELS, isAiConfigured } from '../types/schema';
 import { formatGreeting, formatLevelLabel, getCopy, normalizeLanguage } from './i18n';
 import { getDefaultTemplateQuestions, resolveTemplateQuestions } from './templateMath';
 
@@ -34,5 +35,18 @@ describe('i18n', () => {
       { id: 'custom-1', prompt: 'My custom prompt', type: 'text' as const, optional: true },
     ];
     expect(resolveTemplateQuestions(custom, 'id')[0].prompt).toBe('My custom prompt');
+  });
+
+  it('supports ollama provider defaults and localized copy without api key', () => {
+    expect(DEFAULT_MODELS.ollama).toBe('qwen3.5:4b');
+    expect(isAiConfigured({ provider: 'ollama', apiKey: '', model: 'qwen3.5:4b' })).toBe(true);
+    expect(isAiConfigured({ provider: 'gemini', apiKey: '', model: 'gemini-3.5-flash-lite' })).toBe(
+      false
+    );
+    expect(getCopy('en').settings.ollamaOption).toContain('Ollama');
+    expect(getCopy('id').settings.ollamaOption).toContain('Ollama');
+    expect(getCopy('id').settings.ollamaLocalNote).toContain('localhost:11434');
+    expect(getCopy('en').errors.writeMessage).toBe('Write a message before sending.');
+    expect(getCopy('id').errors.writeMessage).toBe('Tulis pesan sebelum mengirim.');
   });
 });

@@ -160,7 +160,7 @@ export function DayDetailDrawer({
       });
       setEditingId(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to update trace.');
+      setActionError(err instanceof Error ? err.message : copy.errors.updateTraceFailed);
     } finally {
       setBusyId(null);
     }
@@ -179,7 +179,7 @@ export function DayDetailDrawer({
         highlighted: !trace.highlighted,
       });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to update highlight.');
+      setActionError(err instanceof Error ? err.message : copy.errors.updateHighlightFailed);
     } finally {
       setBusyId(null);
     }
@@ -192,7 +192,7 @@ export function DayDetailDrawer({
       await onDeleteTrace(date, traceId);
       setConfirmDeleteId(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to delete trace.');
+      setActionError(err instanceof Error ? err.message : copy.errors.deleteTraceFailed);
     } finally {
       setBusyId(null);
     }

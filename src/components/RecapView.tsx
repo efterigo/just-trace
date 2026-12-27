@@ -106,7 +106,7 @@ export function RecapView({
     } catch (err) {
       setExportStatus({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Failed to export PNG.',
+        text: err instanceof Error ? err.message : copy.errors.exportPngFailed,
       });
     } finally {
       setExporting(false);
@@ -121,7 +121,7 @@ export function RecapView({
       onRecapUpdated(outcome.recap);
       if (outcome.warning) setRecapWarning(outcome.warning);
     } catch (err) {
-      setRecapWarning(err instanceof Error ? err.message : 'Failed to generate recap.');
+      setRecapWarning(err instanceof Error ? err.message : copy.errors.generateRecapFailed);
     } finally {
       setGenerating(false);
     }

@@ -13,14 +13,25 @@ use uuid::Uuid;
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 pub const LAUNCH_UNLOCK_DATE: &str = "2026-12-26";
 
+pub fn is_id_language(language: Option<&str>) -> bool {
+    matches!(language.map(str::trim), Some(lang) if lang.eq_ignore_ascii_case("id"))
+}
+
+pub fn localized_msg<'a>(language: Option<&str>, en: &'a str, id: &'a str) -> &'a str {
+    if is_id_language(language) {
+        id
+    } else {
+        en
+    }
+}
+
 pub fn is_launch_locked_date(local_date: &str) -> bool {
     local_date < LAUNCH_UNLOCK_DATE
 }
 
 pub fn ensure_launch_unlocked(local_date: &str, language: Option<&str>) -> Result<(), String> {
     if is_launch_locked_date(local_date) {
-        let is_id = matches!(language.map(str::trim), Some(lang) if lang.eq_ignore_ascii_case("id"));
-        if is_id {
+        if is_id_language(language) {
             return Err(format!(
                 "Just Trace akan resmi dibuka pada {LAUNCH_UNLOCK_DATE} pukul 00:00. Pengaturan tetap dapat diubah sekarang."
             ));
@@ -44,9 +55,17 @@ pub fn local_today_str() -> String {
 }
 
 pub fn ensure_today(date: &str) -> Result<String, String> {
+    ensure_today_localized(date, None)
+}
+
+pub fn ensure_today_localized(date: &str, language: Option<&str>) -> Result<String, String> {
     let today = local_today_str();
     if date == today {
         Ok(today)
+    } else if is_id_language(language) {
+        Err(format!(
+            "Tanggal lampau dan masa depan dikunci. Perubahan hanya diizinkan untuk hari ini ({today})."
+        ))
     } else {
         Err(format!(
             "Past and future dates are locked. Changes are only allowed for today ({today})."
@@ -274,30 +293,54 @@ pub fn load_year_days(base: &Path, year: i32) -> Result<HashMap<String, DayRecor
     Ok(merged)
 }
 
-fn extension_for_verified_image(mime_type: &str, bytes: &[u8]) -> Result<&'static str, String> {
+fn extension_for_verified_image(
+    mime_type: &str,
+    bytes: &[u8],
+    language: Option<&str>,
+) -> Result<&'static str, String> {
     match mime_type {
         "image/png" => {
             if bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
                 Ok("png")
             } else {
-                Err("Image data does not match PNG signature.".to_string())
+                Err(localized_msg(
+                    language,
+                    "Image data does not match PNG signature.",
+                    "Data gambar tidak sesuai dengan format PNG.",
+                )
+                .to_string())
             }
         }
         "image/jpeg" => {
             if bytes.len() >= 3 && bytes[..3] == [0xFF, 0xD8, 0xFF] {
                 Ok("jpg")
             } else {
-                Err("Image data does not match JPEG signature.".to_string())
+                Err(localized_msg(
+                    language,
+                    "Image data does not match JPEG signature.",
+                    "Data gambar tidak sesuai dengan format JPEG.",
+                )
+                .to_string())
             }
         }
         "image/webp" => {
             if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
                 Ok("webp")
             } else {
-                Err("Image data does not match WebP signature.".to_string())
+                Err(localized_msg(
+                    language,
+                    "Image data does not match WebP signature.",
+                    "Data gambar tidak sesuai dengan format WebP.",
+                )
+                .to_string())
             }
         }
-        _ => Err("Unsupported image type. Use PNG, JPEG, or WebP.".to_string()),
+        _ => Err(localized_msg(
+            language,
+            "Unsupported image type. Use PNG, JPEG, or WebP.",
+            "Tipe gambar tidak didukung. Gunakan PNG, JPEG, atau WebP.",
+        )
+        .to_string()),
     }
 }
 
@@ -307,13 +350,28 @@ pub fn save_image_bytes(
     mime_type: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
+    save_image_bytes_localized(base, today, mime_type, bytes, None)
+}
+
+pub fn save_image_bytes_localized(
+    base: &Path,
+    today: &str,
+    mime_type: &str,
+    bytes: &[u8],
+    language: Option<&str>,
+) -> Result<String, String> {
     if bytes.is_empty() {
-        return Err("Image data is empty.".to_string());
+        return Err(localized_msg(language, "Image data is empty.", "Data gambar kosong.").to_string());
     }
     if bytes.len() > MAX_IMAGE_BYTES {
-        return Err("Image exceeds the 10 MB limit.".to_string());
+        return Err(localized_msg(
+            language,
+            "Image exceeds the 10 MB limit.",
+            "Ukuran gambar melebihi batas 10 MB.",
+        )
+        .to_string());
     }
-    let ext = extension_for_verified_image(mime_type, bytes)?;
+    let ext = extension_for_verified_image(mime_type, bytes, language)?;
     let folder = base.join("attachments").join(today);
     fs::create_dir_all(&folder)
         .map_err(|e| format!("Failed to create attachment folder: {e}"))?;

@@ -10,6 +10,7 @@ pub enum AiProvider {
     Gemini,
     Groq,
     Openrouter,
+    Ollama,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
