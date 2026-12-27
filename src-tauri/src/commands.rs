@@ -1,6 +1,6 @@
 use crate::ai::{
     build_offline_audit, build_offline_recap, is_provider_configured, request_annual_recap,
-    request_chat_reply, request_daily_audit, test_provider_connection,
+    request_chat_reply, request_daily_audit, test_provider_connection, GoalProfile,
 };
 use crate::models::{
     AddTraceInput, AiConfig, AttachmentRef, BootstrapPayload, ChatMessage, DailyAuditOutcome,
@@ -28,6 +28,9 @@ use uuid::Uuid;
 const MAX_TRACE_CHARS: usize = 10_000;
 const MAX_TAGS: usize = 8;
 const MAX_PNG_BYTES: usize = 15 * 1024 * 1024;
+const MAX_GOALS: usize = 3;
+const MAX_GOAL_CHARS: usize = 120;
+const MAX_PROFILE_NOTE_CHARS: usize = 300;
 
 fn app_data_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
@@ -225,6 +228,63 @@ pub fn save_config(
                 }
             }
         }
+    }
+
+    let cleaned_goals: Vec<String> = config
+        .goals
+        .iter()
+        .map(|g| g.trim().to_string())
+        .filter(|g| !g.is_empty())
+        .collect();
+    if cleaned_goals.len() > MAX_GOALS {
+        return Err(localized_msg(
+            lang,
+            "You can set at most 3 goals.",
+            "Kamu bisa mengisi maksimal 3 target.",
+        )
+        .to_string());
+    }
+    if cleaned_goals.iter().any(|g| g.chars().count() > MAX_GOAL_CHARS) {
+        return Err(if is_id_language(lang) {
+            format!("Setiap target maksimal {MAX_GOAL_CHARS} karakter.")
+        } else {
+            format!("Each goal must be {MAX_GOAL_CHARS} characters or fewer.")
+        });
+    }
+    config.goals = cleaned_goals;
+
+    config.recovery = config
+        .recovery
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if config
+        .recovery
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > MAX_PROFILE_NOTE_CHARS)
+    {
+        return Err(if is_id_language(lang) {
+            format!("Catatan pemulihan maksimal {MAX_PROFILE_NOTE_CHARS} karakter.")
+        } else {
+            format!("Recovery note must be {MAX_PROFILE_NOTE_CHARS} characters or fewer.")
+        });
+    }
+
+    config.distraction = config
+        .distraction
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if config
+        .distraction
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > MAX_PROFILE_NOTE_CHARS)
+    {
+        return Err(if is_id_language(lang) {
+            format!("Catatan distraksi maksimal {MAX_PROFILE_NOTE_CHARS} karakter.")
+        } else {
+            format!("Distraction note must be {MAX_PROFILE_NOTE_CHARS} characters or fewer.")
+        });
     }
 
     let base = app_data_path(&app)?;
@@ -548,7 +608,7 @@ pub async fn run_daily_audit(
         .any(|s| !s.trim().is_empty());
 
     // Snapshot config, today's traces, and chat history before releasing the mutex for async network I/O.
-    let (today, base, ai_cfg, language, existing_traces, existing_chat, existing_manual) = {
+    let (today, base, ai_cfg, language, goal_profile, existing_traces, existing_chat, existing_manual) = {
         let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
         let base = app_data_path(&app)?;
         let config = load_config(&base)?;
@@ -561,7 +621,8 @@ pub async fn run_daily_audit(
             .get(&today)
             .map(|d| (d.traces.clone(), d.chat_messages.clone(), d.manual_level))
             .unwrap_or_default();
-        (today, base, config.ai, config.language, traces, chat, manual)
+        let profile = GoalProfile::from_config(&config);
+        (today, base, config.ai, config.language, profile, traces, chat, manual)
     };
 
     if !any_template_text && existing_traces.is_empty() && existing_chat.is_empty() {
@@ -589,6 +650,7 @@ pub async fn run_daily_audit(
         match request_daily_audit(
             &ai_cfg,
             language.as_deref(),
+            &goal_profile,
             &input.answers,
             &existing_traces,
             &existing_chat,
@@ -639,7 +701,7 @@ pub async fn send_chat_message(
     let content = input.message.trim().to_string();
 
     // Persist the user's message immediately so it is never lost if offline or if the provider errors.
-    let (today, base, ai_cfg, language, traces, prior_history, day_after_user) = {
+    let (today, base, ai_cfg, language, goal_profile, traces, prior_history, day_after_user) = {
         let _guard = lock.0.lock().map_err(|_| "Storage lock poisoned.")?;
         let base = app_data_path(&app)?;
         let config = load_config(&base)?;
@@ -677,7 +739,17 @@ pub async fn send_chat_message(
         });
         let snapshot = day.clone();
         save_cycle_file(&base, &cycle)?;
-        (today, base, config.ai, config.language, traces_snap, prior, snapshot)
+        let profile = GoalProfile::from_config(&config);
+        (
+            today,
+            base,
+            config.ai,
+            config.language,
+            profile,
+            traces_snap,
+            prior,
+            snapshot,
+        )
     };
 
     if !is_provider_configured(&ai_cfg) {
@@ -696,6 +768,7 @@ pub async fn send_chat_message(
     match request_chat_reply(
         &ai_cfg,
         language.as_deref(),
+        &goal_profile,
         &traces,
         &prior_history,
         &content,

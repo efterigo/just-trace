@@ -82,7 +82,7 @@ type LegacyConfigShape = Partial<UserConfig> & {
   birthDay?: number;
 };
 
-function normalizeConfig(raw: LegacyConfigShape): UserConfig {
+export function normalizeConfig(raw: LegacyConfigShape): UserConfig {
   const base = defaultConfig();
   const rawMonth = raw.cycleStartMonth ?? raw.birthMonth ?? 1;
   const safeMonth =
@@ -91,6 +91,22 @@ function normalizeConfig(raw: LegacyConfigShape): UserConfig {
   const maxDay = daysInMonth(safeMonth);
   const safeDay =
     Number.isInteger(rawDay) && rawDay >= 1 ? Math.min(rawDay, maxDay) : 1;
+
+  const goals = Array.isArray(raw.goals)
+    ? raw.goals
+        .filter((g): g is string => typeof g === 'string')
+        .map((g) => g.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+    : [];
+  const recovery =
+    typeof raw.recovery === 'string' && raw.recovery.trim().length > 0
+      ? raw.recovery.trim()
+      : undefined;
+  const distraction =
+    typeof raw.distraction === 'string' && raw.distraction.trim().length > 0
+      ? raw.distraction.trim()
+      : undefined;
 
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -103,9 +119,15 @@ function normalizeConfig(raw: LegacyConfigShape): UserConfig {
       apiKey: raw.ai?.apiKey ?? base.ai.apiKey,
       model: raw.ai?.model ?? base.ai.model,
     },
+    language: raw.language === 'en' || raw.language === 'id' ? raw.language : undefined,
+    birthdayUnlockSeen:
+      typeof raw.birthdayUnlockSeen === 'boolean' ? raw.birthdayUnlockSeen : undefined,
     templateQuestions: Array.isArray(raw.templateQuestions)
       ? raw.templateQuestions
       : undefined,
+    goals: goals.length > 0 ? goals : undefined,
+    recovery,
+    distraction,
   };
 }
 

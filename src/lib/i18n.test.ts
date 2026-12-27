@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MODELS, isAiConfigured } from '../types/schema';
+import { normalizeConfig } from './ipc';
 import { formatGreeting, formatLevelLabel, getCopy, normalizeLanguage } from './i18n';
 import { getDefaultTemplateQuestions, resolveTemplateQuestions } from './templateMath';
 
@@ -48,5 +49,26 @@ describe('i18n', () => {
     expect(getCopy('id').settings.ollamaLocalNote).toContain('localhost:11434');
     expect(getCopy('en').errors.writeMessage).toBe('Write a message before sending.');
     expect(getCopy('id').errors.writeMessage).toBe('Tulis pesan sebelum mengirim.');
+  });
+
+  it('translates audit overwrite confirmation labels and preserves goal profile in normalizeConfig', () => {
+    const idCopy = getCopy('id');
+    expect(idCopy.chatStream.confirmAuditOverwrite('Low', 1)).toContain('Rendah, 1/3');
+    expect(idCopy.chatStream.confirmTemplateOverwrite('Medium', 2)).toContain('Sedang, 2/3');
+    expect(idCopy.settings.goalProfileTitle).toBe('Profil Tujuan');
+    expect(getCopy('en').settings.goalProfileTitle).toBe('Goal Profile');
+
+    const normalized = normalizeConfig({
+      onboarded: true,
+      handle: 'efter',
+      language: 'id',
+      goals: ['  Goal 1 ', '', 'Goal 2', 'Goal 3', 'Goal 4'],
+      recovery: '  Rest day ',
+      distraction: '  Scrolling ',
+    });
+    expect(normalized.goals).toEqual(['Goal 1', 'Goal 2', 'Goal 3']);
+    expect(normalized.recovery).toBe('Rest day');
+    expect(normalized.distraction).toBe('Scrolling');
+    expect(normalized.language).toBe('id');
   });
 });

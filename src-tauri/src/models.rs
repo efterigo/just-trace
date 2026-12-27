@@ -105,6 +105,12 @@ pub struct UserConfig {
     pub birthday_unlock_seen: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub template_questions: Vec<TemplateQuestion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distraction: Option<String>,
 }
 
 impl Default for UserConfig {
@@ -119,6 +125,9 @@ impl Default for UserConfig {
             language: None,
             birthday_unlock_seen: false,
             template_questions: Vec::new(),
+            goals: Vec::new(),
+            recovery: None,
+            distraction: None,
         }
     }
 }

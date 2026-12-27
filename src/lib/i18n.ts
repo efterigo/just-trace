@@ -182,6 +182,17 @@ export interface UiCopy {
     saveProfile: string;
     saving: string;
     profileSaved: string;
+    goalProfileTitle: string;
+    goalProfileDesc: string;
+    goalsLabel: string;
+    goalPlaceholder: (num: number) => string;
+    recoveryLabel: string;
+    recoveryPlaceholder: string;
+    distractionLabel: string;
+    distractionPlaceholder: string;
+    saveGoalProfile: string;
+    goalProfileSaved: string;
+    goalProfileCleared: string;
     appearanceTitle: string;
     appearanceDesc: string;
     themeLabel: string;
@@ -346,6 +357,7 @@ export interface UiCopy {
     handleEmpty: string;
     profileSavedLocal: string;
     saveProfileFailed: string;
+    saveGoalProfileFailed: string;
     saveAiFailed: string;
     testConnectionFailed: string;
     openFolderFailed: string;
@@ -495,6 +507,18 @@ const EN_COPY: UiCopy = {
     saveProfile: 'Save profile',
     saving: 'Saving...',
     profileSaved: 'Profile saved.',
+    goalProfileTitle: 'Goal Profile',
+    goalProfileDesc:
+      'Optional context shared with AI chat and daily audit. Leave blank to use the standard scoring rubric.',
+    goalsLabel: 'Main goals (up to 3)',
+    goalPlaceholder: (num) => `Goal ${num} (optional)`,
+    recoveryLabel: 'Intentional recovery / rest',
+    recoveryPlaceholder: 'e.g. full rest day, light walks, catching up on sleep',
+    distractionLabel: 'Main distractions',
+    distractionPlaceholder: 'e.g. doomscrolling, endless YouTube, gaming all afternoon',
+    saveGoalProfile: 'Save goal profile',
+    goalProfileSaved: 'Goal profile saved locally.',
+    goalProfileCleared: 'Goal profile cleared. Standard audit rubric active.',
     appearanceTitle: 'Appearance & Language',
     appearanceDesc: 'Monochrome theme and interface language. Custom questions stay untouched.',
     themeLabel: 'Theme',
@@ -680,6 +704,7 @@ const EN_COPY: UiCopy = {
     handleEmpty: 'Handle cannot be empty.',
     profileSavedLocal: 'Profile and tracking cycle saved locally.',
     saveProfileFailed: 'Failed to save profile.',
+    saveGoalProfileFailed: 'Failed to save goal profile.',
     saveAiFailed: 'Failed to save AI settings.',
     testConnectionFailed: 'Connection test failed.',
     openFolderFailed: 'Unable to open local data folder.',
@@ -825,6 +850,18 @@ const ID_COPY: UiCopy = {
     saveProfile: 'Simpan profil',
     saving: 'Menyimpan...',
     profileSaved: 'Profil tersimpan.',
+    goalProfileTitle: 'Profil Tujuan',
+    goalProfileDesc:
+      'Konteks opsional untuk chat dan audit harian AI. Kosongkan untuk memakai rubrik penilaian standar.',
+    goalsLabel: 'Target utama (maks. 3)',
+    goalPlaceholder: (num) => `Target ${num} (opsional)`,
+    recoveryLabel: 'Pemulihan / istirahat yang disengaja',
+    recoveryPlaceholder: 'mis. hari istirahat total, jalan santai, tidur cukup tanpa kerja',
+    distractionLabel: 'Distraksi utama',
+    distractionPlaceholder: 'mis. doomscrolling, YouTube tanpa henti, main game seharian',
+    saveGoalProfile: 'Simpan profil tujuan',
+    goalProfileSaved: 'Profil tujuan tersimpan lokal.',
+    goalProfileCleared: 'Profil tujuan dikosongkan. Rubrik audit standar aktif.',
     appearanceTitle: 'Tampilan & Bahasa',
     appearanceDesc: 'Tema monokrom dan bahasa antarmuka. Pertanyaan kustom tetap aman.',
     themeLabel: 'Tema',
@@ -929,10 +966,20 @@ const ID_COPY: UiCopy = {
     chatSavedOffline: 'Pesan tersimpan secara lokal tanpa balasan AI.',
     auditRequiresEntry:
       'Tulis setidaknya satu jejak, kirim catatan /chat, atau jalankan /template terlebih dahulu agar ada yang bisa diaudit hari ini.',
-    confirmAuditOverwrite: (label, level) =>
-      `Hari ini sudah memiliki audit (${label}, ${level}/3). Jalankan ulang /audit dan timpa dengan catatan hari ini?`,
-    confirmTemplateOverwrite: (label, level) =>
-      `Hari ini sudah memiliki audit (${label}, ${level}/3). Mulai check-in /template baru dan timpa?`,
+    confirmAuditOverwrite: (label, level) => {
+      const localized =
+        label === 'Low' || label === 'Medium' || label === 'Optimal'
+          ? formatAuditLabel(label, 'id')
+          : label;
+      return `Hari ini sudah memiliki audit (${localized}, ${level}/3). Jalankan ulang /audit dan timpa dengan catatan hari ini?`;
+    },
+    confirmTemplateOverwrite: (label, level) => {
+      const localized =
+        label === 'Low' || label === 'Medium' || label === 'Optimal'
+          ? formatAuditLabel(label, 'id')
+          : label;
+      return `Hari ini sudah memiliki audit (${localized}, ${level}/3). Mulai check-in /template baru dan timpa?`;
+    },
     templateTextHintOptional: 'Ketik di bawah lalu tekan Enter, atau klik Lewati.',
     templateTextHintRequired: 'Ketik jawabanmu di bawah lalu tekan Enter.',
     aiRequestFailed: (warning) => `Permintaan AI gagal: ${warning}`,
@@ -1010,6 +1057,7 @@ const ID_COPY: UiCopy = {
     handleEmpty: 'Nama tidak boleh kosong.',
     profileSavedLocal: 'Profil dan siklus pelacakan tersimpan lokal.',
     saveProfileFailed: 'Gagal menyimpan profil.',
+    saveGoalProfileFailed: 'Gagal menyimpan profil tujuan.',
     saveAiFailed: 'Gagal menyimpan pengaturan AI.',
     testConnectionFailed: 'Uji koneksi gagal.',
     openFolderFailed: 'Gagal membuka folder data lokal.',

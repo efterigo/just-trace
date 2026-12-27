@@ -1,6 +1,6 @@
 use crate::models::{
     AiConfig, AiProvider, AnnualRecapCache, AuditLabel, ChatMessage, CheckInAnswers, CycleData,
-    DailyAudit, Mood, TraceEntry,
+    DailyAudit, Mood, TraceEntry, UserConfig,
 };
 use crate::storage::{format_cycle_label, is_id_language, localized_msg};
 use chrono::{DateTime, Datelike, Local, Weekday};
@@ -171,9 +171,73 @@ fn format_chat_with_time(timestamp: &str, content: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct GoalProfile {
+    pub goals: Vec<String>,
+    pub recovery: Option<String>,
+    pub distraction: Option<String>,
+}
+
+impl GoalProfile {
+    pub fn from_config(config: &UserConfig) -> Self {
+        let goals = config
+            .goals
+            .iter()
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty())
+            .take(3)
+            .collect();
+        let recovery = config
+            .recovery
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let distraction = config
+            .distraction
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        Self {
+            goals,
+            recovery,
+            distraction,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.goals.is_empty() && self.recovery.is_none() && self.distraction.is_none()
+    }
+
+    pub fn format_for_prompt(&self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut lines = Vec::new();
+        if !self.goals.is_empty() {
+            let numbered: Vec<String> = self
+                .goals
+                .iter()
+                .enumerate()
+                .map(|(idx, g)| format!("{}. {g}", idx + 1))
+                .collect();
+            lines.push(format!("- Goals: {}", numbered.join(" | ")));
+        }
+        if let Some(rec) = &self.recovery {
+            lines.push(format!("- Intentional recovery / rest: {rec}"));
+        }
+        if let Some(dist) = &self.distraction {
+            lines.push(format!("- Main distractions: {dist}"));
+        }
+        Some(format!("User goal profile:\n{}", lines.join("\n")))
+    }
+}
+
 fn build_chat_system_prompt(
     ai: &AiConfig,
     language: Option<&str>,
+    goal_profile: &GoalProfile,
     today_traces: &[TraceEntry],
     now_context: &str,
 ) -> String {
@@ -204,11 +268,15 @@ fn build_chat_system_prompt(
 Current local date and time: {now_context}. \
 Active AI configuration: {name} ({model}). \
 Reply in 2 to 4 short sentences max. {lang_instruction} \
-Never fabricate facts, events, or details that are not in today's logs or this conversation. \
+Never fabricate facts, events, durations, or details that are not in today's logs or this conversation. \
 If the user asks what model you are, answer accurately with \"{name} ({model})\". \
 If the information provided is missing or unclear, ask exactly one concise clarifying question. \
 Never use em dashes or flattery."
     );
+    if let Some(profile_block) = goal_profile.format_for_prompt() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&profile_block);
+    }
     if !traces_brief.is_empty() {
         system_prompt.push_str("\n\nBrief context from the user's traces logged today:\n");
         system_prompt.push_str(&traces_brief.join("\n"));
@@ -218,6 +286,7 @@ Never use em dashes or flattery."
 
 fn build_daily_audit_prompts(
     language: Option<&str>,
+    goal_profile: &GoalProfile,
     answers: &CheckInAnswers,
     today_traces: &[TraceEntry],
     today_chat: &[ChatMessage],
@@ -228,12 +297,27 @@ fn build_daily_audit_prompts(
     } else {
         "Write the summary in the same language the user wrote in (defaulting to English if unclear), while keeping all JSON keys and enum values (label, mood) strictly in English."
     };
+    let rubric = if goal_profile.is_empty() {
+        "Level rubric: 1=Low (minimal output, poor rest or rough day), 2=Medium (solid steady effort), 3=Optimal (clear progress and good recovery/consistency). Do not fabricate facts or durations that were not recorded."
+    } else {
+        "Level rubric based on the user's goal profile: \
+Determine the level strictly from ACTIVITIES that support the stated goals, NOT from outcomes, mood, or fatigue. \
+If there is real work on any stated goal, the level MUST be at least 2, even without a finished result. \
+1=Low (almost no work/progress on stated goals, or day dominated by distractions), \
+2=Medium (real work or small progress on a goal even without a finished result, or an intentional recovery/rest day), \
+3=Optimal (clear progress on at least one stated goal). \
+Examples: \
+1) Target: membuat game. \"Debugging 5 jam, belum ketemu, capek.\" -> level 2, mood Tired. \
+2) Target: membuat game. \"Fitur inventory selesai.\" -> level 3. \
+3) Target: membuat game. \"Seharian scroll video, tidak ngoding.\" -> level 1. \
+Never fabricate facts or durations that were not recorded."
+    };
     let system_prompt = format!(
         "You are a concise, objective daily log auditor. Current local date and time: {now_context}. \
 Infer the day's score, mood, tags, and summary from the user's template check-in answers, free-form traces, and/or /chat conversation. \
 Return ONLY valid JSON matching this exact schema: {{\"level\": 1 | 2 | 3, \"label\": \"Low\" | \"Medium\" | \"Optimal\", \"summary\": \"1-2 objective sentences without em dashes.\", \"tags\": [\"#build\"], \"mood\": \"Focused\" | \"Flow\" | \"Chill\" | \"Tired\"}}. \
-Level rubric: 1=Low (minimal output, poor rest or rough day), 2=Medium (solid steady effort), 3=Optimal (clear progress and good recovery/consistency). \
-Do not fabricate facts. If the available information is limited or brief, state plainly in the summary that the information is limited. \
+{rubric} \
+If the available information is limited or brief, state plainly in the summary that the information is limited. \
 {lang_instruction} Never use em dashes or flattery."
     );
 
@@ -302,8 +386,13 @@ Do not fabricate facts. If the available information is limited or brief, state 
         })
         .collect();
 
+    let profile_section = goal_profile
+        .format_for_prompt()
+        .map(|block| format!("\n\n{block}"))
+        .unwrap_or_default();
+
     let user_prompt = format!(
-        "Current local date and time: {now_context}\n\nDaily template answers:\n{}\n\nFree-form traces today:\n{}\n\nToday's /chat conversation:\n{}",
+        "Current local date and time: {now_context}{profile_section}\n\nDaily template answers:\n{}\n\nFree-form traces today:\n{}\n\nToday's /chat conversation:\n{}",
         if template_lines.is_empty() {
             "(none provided)".to_string()
         } else {
@@ -1106,6 +1195,7 @@ async fn send_prompt(
 pub async fn request_chat_reply(
     ai: &AiConfig,
     language: Option<&str>,
+    goal_profile: &GoalProfile,
     today_traces: &[TraceEntry],
     history: &[ChatMessage],
     user_message: &str,
@@ -1124,7 +1214,13 @@ pub async fn request_chat_reply(
     let now = Local::now();
     let now_context = format_local_datetime(now, language);
     let now_time = now.format("%H:%M").to_string();
-    let system_prompt = build_chat_system_prompt(ai, language, today_traces, &now_context);
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "[Just Trace] chat: Profil Tujuan terpakai: {}",
+        if goal_profile.is_empty() { "tidak" } else { "ya" }
+    );
+    let system_prompt =
+        build_chat_system_prompt(ai, language, goal_profile, today_traces, &now_context);
     let timed_user_message = format!("[{now_time}] {user_message}");
 
     // Keep sliding window to the last 10 messages so BYOK token usage stays fast and lean.
@@ -1289,13 +1385,25 @@ pub async fn request_chat_reply(
 pub async fn request_daily_audit(
     ai: &AiConfig,
     language: Option<&str>,
+    goal_profile: &GoalProfile,
     answers: &CheckInAnswers,
     today_traces: &[TraceEntry],
     today_chat: &[ChatMessage],
 ) -> Result<DailyAudit, String> {
     let now_context = current_local_datetime_context(language);
-    let (system_prompt, user_prompt) =
-        build_daily_audit_prompts(language, answers, today_traces, today_chat, &now_context);
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "[Just Trace] audit: Profil Tujuan terpakai: {}",
+        if goal_profile.is_empty() { "tidak" } else { "ya" }
+    );
+    let (system_prompt, user_prompt) = build_daily_audit_prompts(
+        language,
+        goal_profile,
+        answers,
+        today_traces,
+        today_chat,
+        &now_context,
+    );
 
     let raw = send_prompt(
         ai,
@@ -1651,7 +1759,14 @@ mod tests {
             timestamp: chat_time.to_string(),
         }];
 
-        let chat_sys = build_chat_system_prompt(&cfg, Some("id"), &traces, "Minggu, 2026-12-27 17:52");
+        let empty_profile = GoalProfile::default();
+        let chat_sys = build_chat_system_prompt(
+            &cfg,
+            Some("id"),
+            &empty_profile,
+            &traces,
+            "Minggu, 2026-12-27 17:52",
+        );
         assert!(chat_sys.contains("Minggu, 2026-12-27 17:52"));
         assert!(chat_sys.contains("Ollama (qwen3.5:4b)"));
         assert!(chat_sys.contains(&format!("[{expected_trace_hhmm}] Review modul storage")));
@@ -1662,6 +1777,7 @@ mod tests {
 
         let (audit_sys, audit_user) = build_daily_audit_prompts(
             Some("id"),
+            &empty_profile,
             &CheckInAnswers::default(),
             &traces,
             &chats,
@@ -1669,9 +1785,55 @@ mod tests {
         );
         assert!(audit_sys.contains("Minggu, 2026-12-27 17:52"));
         assert!(audit_sys.contains("information is limited"));
+        assert!(audit_sys.contains("minimal output, poor rest or rough day"));
+        assert!(!audit_sys.contains("based on the user's goal profile"));
         assert!(audit_user.contains("Minggu, 2026-12-27 17:52"));
         assert!(audit_user.contains(&format!("[{expected_trace_hhmm}] Review modul storage")));
         assert!(audit_user.contains(&format!("[{expected_chat_hhmm}] User: Halo, model apa ini?")));
+
+        let goal_profile = GoalProfile {
+            goals: vec![
+                "Ship Just Trace v1.1".to_string(),
+                "Study Rust async".to_string(),
+            ],
+            recovery: Some("Sleep 8h and light walk".to_string()),
+            distraction: Some("Doomscrolling short videos".to_string()),
+        };
+        let chat_with_profile = build_chat_system_prompt(
+            &cfg,
+            Some("id"),
+            &goal_profile,
+            &traces,
+            "Minggu, 2026-12-27 17:52",
+        );
+        assert!(chat_with_profile.contains("Ship Just Trace v1.1"));
+        assert!(chat_with_profile.contains("Sleep 8h and light walk"));
+        assert!(chat_with_profile.contains("Doomscrolling short videos"));
+
+        let (audit_sys_profile, audit_user_profile) = build_daily_audit_prompts(
+            Some("id"),
+            &goal_profile,
+            &CheckInAnswers::default(),
+            &traces,
+            &chats,
+            "Minggu, 2026-12-27 17:52",
+        );
+        assert!(audit_sys_profile.contains("based on the user's goal profile"));
+        assert!(audit_sys_profile.contains("ACTIVITIES that support the stated goals"));
+        assert!(audit_sys_profile.contains("level MUST be at least 2"));
+        assert!(audit_sys_profile.contains("Debugging 5 jam, belum ketemu, capek."));
+        assert!(audit_sys_profile.contains("Fitur inventory selesai."));
+        assert!(audit_sys_profile.contains("Seharian scroll video, tidak ngoding."));
+        assert!(audit_sys_profile.contains("durations that were not recorded"));
+        assert!(audit_user_profile.contains("Ship Just Trace v1.1"));
+        assert!(audit_user_profile.contains("Sleep 8h and light walk"));
+        assert!(audit_user_profile.contains("Doomscrolling short videos"));
+
+        let legacy_json = r#"{"schemaVersion":1,"onboarded":true,"handle":"efter"}"#;
+        let legacy_cfg: UserConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy_cfg.goals.is_empty());
+        assert!(legacy_cfg.recovery.is_none());
+        assert!(legacy_cfg.distraction.is_none());
 
         let audit_body = build_ollama_chat_body(
             "qwen3.5:4b",

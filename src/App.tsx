@@ -52,6 +52,7 @@ import { GlassRegistry, GlassRegistryContext } from './lib/glassRegistry';
 import { applyTheme, readStoredTheme, type ThemeMode } from './lib/theme';
 import {
   applyLanguage,
+  formatAuditLabel,
   getCopy,
   normalizeLanguage,
   readStoredLanguage,
@@ -483,7 +484,10 @@ export function App() {
       setFlow({ kind: 'confirm-template-overwrite' });
       pushChat({
         role: 'assistant',
-        text: copy.chatStream.confirmTemplateOverwrite(existing.label, existing.level),
+        text: copy.chatStream.confirmTemplateOverwrite(
+          formatAuditLabel(existing.label, language),
+          existing.level
+        ),
         confirmKind: 'template-overwrite',
       });
       return;
@@ -605,7 +609,10 @@ export function App() {
       setFlow({ kind: 'confirm-audit-overwrite' });
       pushChat({
         role: 'assistant',
-        text: copy.chatStream.confirmAuditOverwrite(existing.label, existing.level),
+        text: copy.chatStream.confirmAuditOverwrite(
+          formatAuditLabel(existing.label, language),
+          existing.level
+        ),
         confirmKind: 'audit-overwrite',
       });
       return;

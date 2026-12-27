@@ -66,6 +66,16 @@ export function SettingsView({
   const [cycleStartMonth, setCycleStartMonth] = useState(config.cycleStartMonth || 1);
   const [cycleStartDay, setCycleStartDay] = useState(config.cycleStartDay || 1);
 
+  const [goalInputs, setGoalInputs] = useState<[string, string, string]>([
+    config.goals?.[0] ?? '',
+    config.goals?.[1] ?? '',
+    config.goals?.[2] ?? '',
+  ]);
+  const [recovery, setRecovery] = useState(config.recovery ?? '');
+  const [distraction, setDistraction] = useState(config.distraction ?? '');
+  const [goalSaving, setGoalSaving] = useState(false);
+  const [goalMsg, setGoalMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
   const [provider, setProvider] = useState<AiProvider>(config.ai.provider);
   const [apiKey, setApiKey] = useState(config.ai.apiKey);
   const [model, setModel] = useState(config.ai.model || DEFAULT_MODELS[config.ai.provider]);
@@ -271,6 +281,43 @@ export function SettingsView({
       });
     } finally {
       setProfileSaving(false);
+    }
+  }
+
+  async function handleSaveGoalProfile(e: FormEvent) {
+    e.preventDefault();
+    const cleanedGoals = goalInputs.map((g) => g.trim()).filter(Boolean).slice(0, 3);
+    const cleanedRecovery = recovery.trim() || undefined;
+    const cleanedDistraction = distraction.trim() || undefined;
+    setGoalSaving(true);
+    setGoalMsg(null);
+    try {
+      await onSaveConfig({
+        ...config,
+        goals: cleanedGoals.length > 0 ? cleanedGoals : undefined,
+        recovery: cleanedRecovery,
+        distraction: cleanedDistraction,
+      });
+      setGoalInputs([
+        cleanedGoals[0] ?? '',
+        cleanedGoals[1] ?? '',
+        cleanedGoals[2] ?? '',
+      ]);
+      setRecovery(cleanedRecovery ?? '');
+      setDistraction(cleanedDistraction ?? '');
+      const hasAny =
+        cleanedGoals.length > 0 || Boolean(cleanedRecovery) || Boolean(cleanedDistraction);
+      setGoalMsg({
+        kind: 'ok',
+        text: hasAny ? copy.settings.goalProfileSaved : copy.settings.goalProfileCleared,
+      });
+    } catch (err) {
+      setGoalMsg({
+        kind: 'err',
+        text: extractErrorMessage(err, copy.errors.saveGoalProfileFailed),
+      });
+    } finally {
+      setGoalSaving(false);
     }
   }
 
@@ -540,6 +587,116 @@ export function SettingsView({
             className="rounded-[8px] bg-[var(--color-accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-accent-ink)] disabled:opacity-55"
           >
             {profileSaving ? copy.settings.saving : copy.settings.saveProfile}
+          </button>
+        </div>
+      </form>
+
+      <form
+        onSubmit={handleSaveGoalProfile}
+        className="rounded-[10px] border border-[var(--color-border-subtle)] bg-[var(--color-tile)] p-4"
+        noValidate
+      >
+        <h2 className="text-sm font-semibold text-[var(--color-ink-primary)]">
+          {copy.settings.goalProfileTitle}
+        </h2>
+        <p className="mt-1 text-xs text-[var(--color-ink-muted)]">
+          {copy.settings.goalProfileDesc}
+        </p>
+
+        <div className="mt-3 space-y-3">
+          <div>
+            <span className="mb-1 block text-xs font-medium text-[var(--color-ink-secondary)]">
+              {copy.settings.goalsLabel}
+            </span>
+            <div className="space-y-2">
+              {goalInputs.map((goal, idx) => (
+                <input
+                  key={idx}
+                  id={`settings-goal-${idx + 1}`}
+                  type="text"
+                  maxLength={120}
+                  aria-label={copy.settings.goalPlaceholder(idx + 1)}
+                  value={goal}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setGoalInputs((prev) => {
+                      const next: [string, string, string] = [...prev];
+                      next[idx] = value;
+                      return next;
+                    });
+                    setGoalMsg(null);
+                  }}
+                  placeholder={copy.settings.goalPlaceholder(idx + 1)}
+                  className="w-full rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-card)] px-3 py-2 text-sm text-[var(--color-ink-primary)] placeholder:text-[var(--color-ink-muted)]"
+                />
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="settings-recovery"
+              className="mb-1 block text-xs font-medium text-[var(--color-ink-secondary)]"
+            >
+              {copy.settings.recoveryLabel}
+            </label>
+            <textarea
+              id="settings-recovery"
+              rows={2}
+              maxLength={300}
+              value={recovery}
+              onChange={(e) => {
+                setRecovery(e.target.value);
+                setGoalMsg(null);
+              }}
+              placeholder={copy.settings.recoveryPlaceholder}
+              className="w-full resize-none rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-card)] px-3 py-2 text-sm text-[var(--color-ink-primary)] placeholder:text-[var(--color-ink-muted)]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="settings-distraction"
+              className="mb-1 block text-xs font-medium text-[var(--color-ink-secondary)]"
+            >
+              {copy.settings.distractionLabel}
+            </label>
+            <textarea
+              id="settings-distraction"
+              rows={2}
+              maxLength={300}
+              value={distraction}
+              onChange={(e) => {
+                setDistraction(e.target.value);
+                setGoalMsg(null);
+              }}
+              placeholder={copy.settings.distractionPlaceholder}
+              className="w-full resize-none rounded-[8px] border border-[var(--color-border-subtle)] bg-[var(--color-card)] px-3 py-2 text-sm text-[var(--color-ink-primary)] placeholder:text-[var(--color-ink-muted)]"
+            />
+          </div>
+        </div>
+
+        {goalMsg && (
+          <p
+            role={goalMsg.kind === 'err' ? 'alert' : 'status'}
+            className={[
+              'mt-2.5 rounded-[8px] border px-3 py-2 text-xs',
+              goalMsg.kind === 'err'
+                ? 'border-[var(--color-error-border)] bg-[var(--color-error-bg)] text-[var(--color-error)]'
+                : 'border-[var(--color-border-strong)] bg-[var(--color-card)] text-[var(--color-ink-primary)]',
+            ].join(' ')}
+          >
+            {goalMsg.text}
+          </p>
+        )}
+
+        <div className="mt-3 flex justify-end">
+          <button
+            type="submit"
+            disabled={goalSaving}
+            className="rounded-[8px] bg-[var(--color-accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--color-accent-ink)] disabled:opacity-55"
+          >
+            {goalSaving ? copy.settings.saving : copy.settings.saveGoalProfile}
           </button>
         </div>
       </form>

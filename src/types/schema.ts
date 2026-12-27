@@ -61,6 +61,9 @@ export interface UserConfig {
   language?: AppLanguage;
   birthdayUnlockSeen?: boolean;
   templateQuestions?: TemplateQuestion[];
+  goals?: string[];
+  recovery?: string;
+  distraction?: string;
 }
 
 export interface AttachmentRef {
